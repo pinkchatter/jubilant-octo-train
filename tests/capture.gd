@@ -60,8 +60,8 @@ func _ready() -> void:
 	Input.action_press(&"move_forward")
 	await _frames(30)
 	Input.action_release(&"move_forward")
-	player.yaw = PI
-	player.pitch = -0.05
+	# Wait for the view to finish turning toward the square.
+	await _frames(40)
 	await _shot("08_party_size")
 
 	_press_key(KEY_3)
