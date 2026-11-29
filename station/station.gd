@@ -14,6 +14,8 @@ const STORE_SIZE := Vector3(12.0, 3.6, 6.0)
 const COUNTER_HEIGHT := 0.9
 const COUNTER_Z := -2.3
 const OFFER_SPACING := 1.6
+## The square where bodies are sold, at the west end of the platform.
+const BOUNTY_AT := Vector3(-11.5, 0.0, -5.8)
 
 const COBBLE := Color(0.36, 0.34, 0.33)
 const WOOD := Color(0.37, 0.27, 0.19)
@@ -26,6 +28,7 @@ var number := 1
 var starter_bags := 0
 var notice := ""
 var money_bags: Array[MoneyBag] = []
+var bounty: BountySquare
 ## Store offers by item id.
 var offers := {}
 
@@ -65,6 +68,9 @@ func _build_platform() -> void:
 
 	Props.sign_board(self, Vector3(7.5, 0.0, -11.5), -35.0, Vector2(4.4, 1.1),
 		"STATION %d" % number, 110, 1.9)
+	bounty = BountySquare.new()
+	bounty.position = BOUNTY_AT
+	add_child(bounty)
 	if not notice.is_empty():
 		Props.sign_board(self, Vector3(-5.5, 0.0, -12.0), 35.0, Vector2(3.6, 2.2), notice, 30)
 	for at: Vector3 in [

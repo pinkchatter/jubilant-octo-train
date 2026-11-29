@@ -32,12 +32,19 @@ func _ready() -> void:
 	_test_inventory_rules()
 	_test_store_rules()
 	_test_track_rules()
+	_test_combat_rules()
+	_test_spawn_rules()
 	await _test_movement()
 	await _test_world()
 	await _test_portal_flow()
 	await _test_station()
 	await _test_railcar()
 	await _test_zone()
+	await _test_combat()
+	await _test_combat_on_railcar()
+	await _test_bodies()
+	await _test_zone_enemies()
+	await _test_death()
 	await _test_ride_smoothness()
 	await _test_full_ride()
 	await _test_pause()
@@ -965,7 +972,7 @@ func _test_ride_smoothness() -> void:
 
 func _test_full_ride() -> void:
 	print("full ride")
-	var leg := await _load_leg(2024)
+	var leg := await _load_leg(2024, true)
 	var player: Player = leg.player
 	var car: Railcar = leg.railcar
 	var station: Station = leg.stations[0]
@@ -1148,6 +1155,127 @@ func _test_store_rules() -> void:
 		"arriving at a new station is recorded once")
 
 
+# --- Combat and spawn rules, without a scene ---------------------------------------
+
+func _test_combat_rules() -> void:
+	print("combat rules")
+	var config := RunConfig.new()
+	config.member_ids = PackedInt32Array([1])
+	var run := RunState.new(config)
+	var state := run.player_state(1)
+	var inventory := state.inventory
+	var deaths := [0]
+	state.died.connect(func() -> void: deaths[0] += 1)
+	_check(state.health == 100.0 and state.is_alive(), "players start with 100 health")
+	_check(run.request_damage(1, 30.0) == RunState.Result.OK and state.health == 70.0, "damage lowers it")
+	_check(run.request_damage(9, 5.0) == RunState.Result.UNKNOWN_PLAYER, "strangers cannot be hurt")
+
+	_check(run.request_heal(1) == RunState.Result.NO_ITEM and state.health == 70.0, "healing needs a healing item in hand")
+	inventory.add(&"bandage", 2)
+	inventory.select(1)
+	_check(run.request_heal(1) == RunState.Result.OK and state.health == 100.0 and inventory.count_of(&"bandage") == 1,
+		"a bandage heals 40, never past 100, and is used up")
+	_check(run.request_heal(1) == RunState.Result.NOT_HURT and inventory.count_of(&"bandage") == 1,
+		"at full health the bandage is kept")
+
+	inventory.select(0)
+	_check(run.request_fire(1) == RunState.Result.NO_ITEM and run.request_reload(1) == RunState.Result.NO_ITEM,
+		"a shovel cannot shoot or be reloaded")
+	state.add_money(105)
+	_check(run.request_buy(1, &"revolver", 2) == RunState.Result.OK and state.loaded_rounds == 6,
+		"a revolver is sold loaded with 6 rounds")
+	inventory.select(2)
+	for i in 6:
+		run.request_fire(1)
+	_check(state.loaded_rounds == 0 and run.request_fire(1) == RunState.Result.NO_AMMO, "six shots empty it")
+	_check(run.request_reload(1) == RunState.Result.NO_AMMO, "it cannot be reloaded without ammo")
+	run.request_buy(1, &"ammo", 2)
+	_check(run.request_reload(1) == RunState.Result.OK and state.loaded_rounds == 6 and inventory.count_of(&"ammo") == 6,
+		"reloading moves 6 rounds out of the ammo")
+	_check(run.request_reload(1) == RunState.Result.FULL and inventory.count_of(&"ammo") == 6, "a full gun takes no more")
+	run.request_fire(1)
+	run.request_fire(1)
+	_check(run.request_reload(1) == RunState.Result.OK and state.loaded_rounds == 6 and inventory.count_of(&"ammo") == 4,
+		"a partial reload takes only what is missing")
+
+	inventory.remove_at(1)
+	inventory.add(&"torch")
+	inventory.select(1)
+	_check(not run.burn_torch(1, 299.0) and inventory.count_of(&"torch") == 1, "a torch burns for five minutes")
+	_check(run.burn_torch(1, 1.5) and inventory.count_of(&"torch") == 0 and state.torch_left == 300.0,
+		"then it is gone, and the next torch starts fresh")
+	inventory.select(0)
+	_check(not run.burn_torch(1, 1000.0), "nothing burns while no torch is in hand")
+
+	run.request_damage(1, 250.0)
+	_check(state.health == 0.0 and not state.is_alive() and deaths[0] == 1, "health stops at zero and the player dies once")
+	_check(run.request_damage(1, 5.0) == RunState.Result.DEAD and run.request_heal(1) == RunState.Result.DEAD
+		and run.request_fire(1) == RunState.Result.DEAD and deaths[0] == 1, "the dead take no damage, healing or shots")
+
+	var husk := EnemyDb.get_def(&"husk")
+	var wolf := EnemyDb.get_def(&"fog_wolf")
+	var alpha := EnemyDb.get_def(&"alpha_wolf")
+	_check(husk.max_health == 40.0 and husk.coins == 3 and husk.body_value == 0 and not husk.fears_fire,
+		"a husk has 40 health and is worth $3")
+	_check(wolf.max_health == 30.0 and wolf.coins == 4 and wolf.fears_fire and wolf.speed > husk.speed * 2.0,
+		"a fog wolf has 30 health, is worth $4, is fast and fears fire")
+	_check(alpha.max_health == 90.0 and alpha.coins == 0 and alpha.body_value == 30 and not alpha.fears_fire,
+		"an alpha wolf has 90 health and pays only as a body, $30")
+
+
+func _test_spawn_rules() -> void:
+	print("spawn rules")
+	var quiet_ok := true
+	var ambush_ok := true
+	var lair_ok := true
+	var clear_ok := true
+	var spaced_ok := true
+	var crowd_ok := true
+	var total := 0
+	for layout_seed in 100:
+		var path := TrackLayout.generate(layout_seed, 1)
+		for i in path.pieces.size():
+			var piece := path.pieces[i]
+			var plan := DryFlats.spawn_plan(piece, i, 1)
+			total += plan.size()
+			var kinds := {}
+			for spawn in plan:
+				kinds[spawn.kind] = kinds.get(spawn.kind, 0) + 1
+				var centre := path.transform_at(path.closest_distance(spawn.at)).origin
+				clear_ok = clear_ok and spawn.at.distance_to(centre) > 9.0
+			for a in plan.size():
+				for b in a:
+					spaced_ok = spaced_ok and plan[a].at.distance_to(plan[b].at) > 1.0
+			if piece.feature == TrackPiece.Feature.STATION or i <= 1:
+				quiet_ok = quiet_ok and plan.is_empty()
+			if piece.feature == TrackPiece.Feature.RUBBLE:
+				var pile := piece.transform_at(piece.feature_along).origin
+				ambush_ok = ambush_ok and kinds.size() == 1 and kinds.get(&"husk", 0) >= 3 and kinds.get(&"husk", 0) <= 4
+				for spawn in plan:
+					var gap: float = spawn.at.distance_to(pile)
+					ambush_ok = ambush_ok and gap > 15.0 and gap < 31.0
+				crowd_ok = crowd_ok and DryFlats.spawn_plan(piece, i, 4).size() == roundi(plan.size() * 2.5)
+			if piece.feature == TrackPiece.Feature.TOWER:
+				lair_ok = lair_ok and kinds.size() == 2 and kinds.get(&"alpha_wolf", 0) == 1 and kinds.get(&"fog_wolf", 0) == 2
+				crowd_ok = crowd_ok and DryFlats.spawn_plan(piece, i, 4).size() == 6
+	_check(quiet_ok, "stations and the first stretch out of them have no enemies")
+	_check(ambush_ok, "3 or 4 husks lie in ambush 15 to 31 m from every rubble pile")
+	_check(lair_ok, "one alpha wolf and two fog wolves lair at every water tower")
+	_check(clear_ok, "nothing spawns within 9 m of the track")
+	_check(spaced_ok, "members of a group do not stand inside each other")
+	_check(crowd_ok, "a party of four meets groups two and a half times as large, but still one alpha")
+	_check(total > 2000 and total < 4500, "a zone holds about 30 enemies (%.1f on average)" % (total / 100.0))
+	var path := TrackLayout.generate(7, 1)
+	var same := true
+	for i in path.pieces.size():
+		var first := DryFlats.spawn_plan(path.pieces[i], i, 1)
+		var second := DryFlats.spawn_plan(path.pieces[i], i, 1)
+		same = same and first.size() == second.size()
+		for j in mini(first.size(), second.size()):
+			same = same and first[j].kind == second[j].kind and first[j].at.is_equal_approx(second[j].at)
+	_check(same, "the same track always holds the same enemies")
+
+
 # --- Track layout and geometry, without a scene ----------------------------------
 
 func _test_track_rules() -> void:
@@ -1267,13 +1395,65 @@ func _load_lobby() -> Node3D:
 	return get_tree().current_scene
 
 
-func _load_leg(run_seed: int) -> Node3D:
+## Starts a run. The zone is empty of enemies unless asked for, so that each
+## test meets only the ones it brings.
+func _load_leg(run_seed: int, with_enemies := false) -> Node3D:
 	var config := RunConfig.new()
 	config.member_ids = PackedInt32Array([Game.LOCAL_PLAYER_ID])
 	config.run_seed = run_seed
+	Game.enemies_enabled = with_enemies
 	await Game.start_run(config)
+	Game.enemies_enabled = true
 	await _frames(30)
 	return get_tree().current_scene
+
+
+## An enemy that stands still and does nothing, to be hit.
+func _dummy(leg: Node3D, kind: StringName, at: Vector3) -> Enemy:
+	var enemy: Enemy = leg.spawn_enemy(kind, at)
+	enemy.set_physics_process(false)
+	return enemy
+
+
+## Removes every enemy and coin drop without rewards.
+func _clear_field(leg: Node3D) -> void:
+	for enemy: Enemy in leg.enemies.duplicate():
+		enemy.queue_free()
+	leg.enemies.clear()
+	for drop in get_tree().get_nodes_in_group(&"coin_drops"):
+		drop.queue_free()
+	await _frames(2)
+
+
+func _look_point(player: Player, point: Vector3) -> void:
+	var direction := (point - player.eye_transform().origin).normalized()
+	player.yaw = atan2(-direction.x, -direction.z)
+	player.pitch = asin(direction.y)
+	await _frames(2)
+
+
+## Holds the attack button long enough for one use, then waits out the cooldown.
+func _press_attack(wait := 42) -> void:
+	Input.action_press(&"attack")
+	await _frames(3)
+	Input.action_release(&"attack")
+	await _frames(wait)
+
+
+## Looks at an enemy and uses the item in hand on it once.
+func _strike(player: Player, enemy: Enemy) -> void:
+	await _look_point(player, enemy.aim_point())
+	await _press_attack()
+
+
+func _coin_drops() -> Array:
+	return get_tree().get_nodes_in_group(&"coin_drops").filter(
+		func(drop: Node) -> bool: return not drop.is_queued_for_deletion())
+
+
+func _bodies() -> Array:
+	return get_tree().get_nodes_in_group(&"bodies").filter(
+		func(body: Node) -> bool: return not body.is_queued_for_deletion())
 
 
 ## Stands the player at `from`, looking at `target`.
