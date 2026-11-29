@@ -4,6 +4,7 @@ extends Node3D
 ## under power and carries whoever stands on it.
 
 signal arrived(stop_index: int)
+signal cargo_lost(body: Body)
 
 enum Zone { NONE, PUSHED, ABOARD }
 
@@ -17,6 +18,16 @@ const COASTING := 1.0
 const TANK_RANGE := 4000.0
 ## How near a stop the railcar must come to rest to count as arrived.
 const STOP_RANGE := 50.0
+## Loose cargo slides off after this long in curves taken faster than this.
+const SLIDE_SPEED := 6.0
+const SLIDE_TIME := 1.5
+## From this speed on, the railcar rams enemies in its way instead of pushing them.
+const RAM_SPEED := 4.0
+## Damage a rammed enemy takes per metre per second of speed.
+const RAM_DAMAGE := 5.0
+## How far the engine is heard while under power.
+const NOISE_RADIUS := 40.0
+const NOISE_INTERVAL := 1.0
 
 const DECK_TOP := 0.95
 const HALF_WIDTH := 1.2
@@ -36,6 +47,11 @@ const BACKHEAD_X := 1.1
 const GAUGE_WIDTH := 0.86
 ## Where a driver stands: firebox ahead, throttle to the right, reverser to the left.
 const DRIVER_SPOT := Vector3(-0.3, DECK_TOP, 0.0)
+## The four cargo places of the flatbed.
+const CARGO_PLACES: Array[Vector3] = [
+	Vector3(-1.4, DECK_TOP, -0.55), Vector3(-1.4, DECK_TOP, 0.55),
+	Vector3(-2.85, DECK_TOP, -0.55), Vector3(-2.85, DECK_TOP, 0.55),
+]
 
 const DARK_WOOD := Color(0.22, 0.16, 0.12)
 const PLANK := Color(0.4, 0.3, 0.2)
@@ -61,11 +77,14 @@ var min_distance := 0.0
 var max_distance := 0.0
 ## Places to stop at, each {distance: float, name: String}.
 var stops: Array[Dictionary] = []
+## What lies on each cargo place of the flatbed.
+var cargo: Array[Body] = [null, null, null, null]
 var firebox: Interactable
 var throttle_lever: Interactable
 var reverser: Interactable
 
 var _blockers := {}
+var _noise_wait := 0.0
 var _carried: Array[Node3D] = []
 var _wheels: Array[Node3D] = []
 var _powered := false
@@ -99,6 +118,8 @@ func _physics_process(delta: float) -> void:
 	var previous := distance
 	_update_speed(delta)
 	_advance(delta)
+	_slide_cargo(delta)
+	_make_noise(delta)
 
 	var moved := distance != previous
 	var before := global_transform
@@ -156,6 +177,76 @@ func toggle_direction() -> bool:
 	direction = -direction
 	_refresh_levers()
 	return true
+
+
+# --- Cargo --------------------------------------------------------------------
+
+## Lays a body on the free cargo place nearest to `near`. False when the
+## flatbed is full.
+func load_body(body: Body, near: Vector3) -> bool:
+	var local := to_local(near)
+	var best := -1
+	for i in CARGO_PLACES.size():
+		if cargo[i] == null and (best < 0
+				or CARGO_PLACES[i].distance_squared_to(local) < CARGO_PLACES[best].distance_squared_to(local)):
+			best = i
+	if best < 0:
+		return false
+	cargo[best] = body
+	if body.get_parent() == null:
+		add_child(body)
+	else:
+		body.reparent(self, false)
+	# Lengthwise, head toward the front.
+	body.transform = Transform3D(Basis(Vector3.UP, -PI / 2.0), CARGO_PLACES[best])
+	body.railcar = self
+	body.slip = 0.0
+	return true
+
+
+func unload_body(body: Body) -> void:
+	var index := cargo.find(body)
+	if index >= 0:
+		cargo[index] = null
+	body.railcar = null
+
+
+func cargo_count() -> int:
+	return cargo.size() - cargo.count(null)
+
+
+## In a fast curve, bodies that are not tied down slide off the outer side.
+func _slide_cargo(delta: float) -> void:
+	if path == null or absf(speed) < SLIDE_SPEED:
+		return
+	var turn := path.piece_at(distance).turn
+	if turn == 0.0:
+		return
+	for i in cargo.size():
+		var body := cargo[i]
+		if body == null or body.tied:
+			continue
+		body.slip += delta
+		if body.slip < SLIDE_TIME:
+			continue
+		cargo[i] = null
+		body.railcar = null
+		body.slip = 0.0
+		# A left turn throws things to the right, which is +Z.
+		var landing := to_global(Vector3(CARGO_PLACES[i].x, 0.0, signf(turn) * (HALF_WIDTH + 1.8)))
+		body.reparent(get_parent(), false)
+		body.global_transform = Transform3D(Basis(Vector3.UP, global_rotation.y), landing)
+		body.reset_physics_interpolation()
+		cargo_lost.emit(body)
+
+
+func _make_noise(delta: float) -> void:
+	if not _powered:
+		return
+	_noise_wait -= delta
+	if _noise_wait <= 0.0:
+		_noise_wait = NOISE_INTERVAL
+		get_tree().call_group(&"enemies", &"hear", global_position, NOISE_RADIUS)
 
 
 # --- Readouts -----------------------------------------------------------------
@@ -264,6 +355,9 @@ func _carry(before: Transform3D, after: Transform3D, moved: bool) -> void:
 			if _carried.has(body):
 				_release(body, local, before.basis.x)
 			continue
+		if zone == Zone.PUSHED and speed >= RAM_SPEED and body.has_method(&"rammed"):
+			body.rammed(self)
+			continue
 		carried.append(body)
 		body.carrier = self if zone == Zone.ABOARD else null
 		if moved:
@@ -331,10 +425,9 @@ func _build_model() -> void:
 	for side: float in [-1.0, 1.0]:
 		Blockout.box(self, Vector3(3.0, 0.18, 0.08),
 			Vector3(-2.1, DECK_TOP + 0.09, side * (HALF_WIDTH - 0.04)), PLANK, false)
-	for x: float in [-1.4, -2.85]:
-		for z: float in [-0.55, 0.55]:
-			Blockout.box(self, Vector3(1.2, 0.01, 0.9), Vector3(x, DECK_TOP + 0.005, z),
-				PLANK.darkened(0.25), false)
+	for place in CARGO_PLACES:
+		Blockout.box(self, Vector3(1.2, 0.01, 0.9), place + Vector3(0.0, 0.005, 0.0),
+			PLANK.darkened(0.25), false)
 
 	# Boarding steps at the rear.
 	var steps := Blockout.stairs(self, Vector3(DECK_REAR - RAMP_STEPS * RAMP_RUN, 0.0, 0.0),

@@ -32,12 +32,19 @@ func _ready() -> void:
 	_test_inventory_rules()
 	_test_store_rules()
 	_test_track_rules()
+	_test_combat_rules()
+	_test_spawn_rules()
 	await _test_movement()
 	await _test_world()
 	await _test_portal_flow()
 	await _test_station()
 	await _test_railcar()
 	await _test_zone()
+	await _test_combat()
+	await _test_combat_on_railcar()
+	await _test_bodies()
+	await _test_zone_enemies()
+	await _test_death()
 	await _test_ride_smoothness()
 	await _test_full_ride()
 	await _test_pause()
@@ -965,7 +972,7 @@ func _test_ride_smoothness() -> void:
 
 func _test_full_ride() -> void:
 	print("full ride")
-	var leg := await _load_leg(2024)
+	var leg := await _load_leg(2024, true)
 	var player: Player = leg.player
 	var car: Railcar = leg.railcar
 	var station: Station = leg.stations[0]
@@ -1018,6 +1025,519 @@ func _test_full_ride() -> void:
 	_check(run.fuel > 0.14 and run.fuel < 0.17, "the 3 km cost three quarters of a tank (%.1f%% left)" % (run.fuel * 100.0))
 	_check(player.hud.location_text() == "Station 2" and player.hud.drive_text().begins_with("At Station 2"),
 		"the HUD shows Station 2")
+	_check(player.state.is_alive(), "a driver who clears rubble quickly and drives on survives the zone (%d health left)" % ceili(player.state.health))
+
+
+# --- Combat: enemies, weapons, healing ---------------------------------------------
+
+func _test_combat() -> void:
+	print("combat")
+	var leg := await _load_leg(7)
+	var player: Player = leg.player
+	var state := player.state
+	var hud := player.hud
+	var inventory := state.inventory
+	# Open ground on the far side of the track from the station.
+	var field := Vector3(40.0, 0.05, 30.0)
+	var ahead := Vector3(1.0, 0.0, 0.0)
+	_check(leg.enemies.is_empty() and state.health == 100.0 and hud.health_text() == "100", "a run starts at full health")
+
+	# Sight, the chase and the blow.
+	player.teleport(field)
+	await _frames(10)
+	var husk: Enemy = leg.spawn_enemy(&"husk", field + Vector3(30.0, -0.05, 0.0))
+	await _frames(FPS)
+	_check(husk.mode == Enemy.Mode.IDLE and absf(husk.global_position.x - 70.0) < 0.05, "a husk 30 m away does not notice the player")
+	player.teleport(field + ahead * 10.0)
+	await _frames(20)
+	_check(husk.mode == Enemy.Mode.CHASE and husk.target == player, "from 20 m it does, and comes")
+	var from := husk.global_position
+	await _frames(2 * FPS)
+	var walked := from.x - husk.global_position.x
+	_check(walked > 4.0 and walked < 4.5, "it shambles along at 2.2 m/s (%.2f m in 2 s)" % walked)
+	await _until(func() -> bool: return state.health < 100.0, 12.0)
+	_check(state.health == 90.0 and hud.health_text() == "90", "when it reaches the player it hits for 10")
+	_check(hud.hurt_flash() > 0.2, "the screen flashes red")
+	var gap := husk.global_position.distance_to(player.global_position)
+	_check(gap < 1.75, "it strikes from arm's length (%.2f m)" % gap)
+	await _frames(FPS)
+	_check(state.health == 90.0, "the next blow does not come within a second")
+	await _frames(int(0.4 * FPS))
+	_check(state.health == 80.0, "but 1.2 s after the first")
+	await _until(func() -> bool: return husk.mode == Enemy.Mode.WINDUP, 3.0)
+	player.teleport(player.global_position - ahead * 4.0)
+	await _frames(int(0.6 * FPS))
+	_check(state.health == 80.0, "stepping back while it winds up makes the blow miss")
+
+	# The stone shovel.
+	husk.set_physics_process(false)
+	player.teleport(husk.global_position - ahead * 4.0 + Vector3(0.0, 0.05, 0.0))
+	await _frames(5)
+	await _strike(player, husk)
+	_check(husk.health == 40.0, "a swing from 4 m away does not reach")
+	player.teleport(husk.global_position - ahead * 2.0 + Vector3(0.0, 0.05, 0.0))
+	await _frames(5)
+	player.yaw = 0.0
+	player.pitch = 0.0
+	await _press_attack()
+	_check(husk.health == 40.0, "nor does a swing in another direction")
+	await _strike(player, husk)
+	_check(husk.health == 25.0 and husk._bar.visible, "a blow with the stone shovel does 15 damage and shows the enemy's health")
+	await _strike(player, husk)
+	await _strike(player, husk)
+	var drops := _coin_drops()
+	_check(not is_instance_valid(husk) and leg.enemies.is_empty() and state.kills == 1, "three blows kill a husk")
+	_check(drops.size() == 1 and drops[0].amount == 3 and drops[0].global_position.distance_to(player.global_position) > 1.5,
+		"it leaves $3 in coins where it fell")
+	var money := state.money
+	_notices.clear()
+	player.teleport(drops[0].global_position + Vector3(0.0, 0.05, 0.0))
+	await _frames(3)
+	_check(state.money == money + 3 and _notices == ["+$3"] and _coin_drops().is_empty(), "walking over the coins collects them")
+
+	# Hatchet, sword and torch.
+	player.teleport(field)
+	player.yaw = -PI / 2.0
+	player.pitch = 0.0
+	inventory.add(&"hatchet")
+	inventory.add(&"sword")
+	inventory.add(&"torch")
+	_press_key(KEY_2)
+	var target := _dummy(leg, &"husk", field + Vector3(2.0, -0.05, 0.0))
+	await _frames(5)
+	await _strike(player, target)
+	_check(target.health == 10.0, "the hatchet does 30 damage")
+	await _clear_field(leg)
+
+	var left := _dummy(leg, &"husk", field + Vector3(2.0, -0.05, -0.8))
+	var right := _dummy(leg, &"husk", field + Vector3(2.0, -0.05, 0.8))
+	_press_key(KEY_1)
+	await _frames(5)
+	await _strike(player, left)
+	_check(left.health == 25.0 and right.health == 40.0, "the shovel hits only the enemy aimed at")
+	_press_key(KEY_3)
+	player.yaw = -PI / 2.0
+	player.pitch = 0.0
+	await _frames(5)
+	await _press_attack()
+	_check(not is_instance_valid(left) and not is_instance_valid(right) and state.kills == 3 and _coin_drops().size() == 2,
+		"one sweep of the sword does 45 damage to both")
+	await _clear_field(leg)
+
+	_press_key(KEY_4)
+	await _frames(5)
+	_check(player.holds_flame() and player._flame.visible, "a torch in hand burns with a light")
+	var wolf := _dummy(leg, &"fog_wolf", field + Vector3(1.8, -0.05, 0.0))
+	await _strike(player, wolf)
+	_check(wolf.health == 20.0 and wolf.is_burning(), "the torch does 10 damage and sets the enemy alight")
+	var health_before := state.health
+	wolf.set_physics_process(true)
+	await _frames(FPS)
+	var nearest := INF
+	for i in int(3.5 * FPS):
+		await get_tree().physics_frame
+		nearest = minf(nearest, wolf.global_position.distance_to(player.global_position))
+	_check(absf(wolf.health - 8.0) < 0.3 and not wolf.is_burning(), "the fire burns for 4 s and takes another 12 (%.1f left)" % wolf.health)
+	_check(nearest > 5.0 and state.health == health_before, "a fog wolf keeps away from the torch and does not attack (never nearer than %.1f m)" % nearest)
+	_press_key(KEY_1)
+	await _until(func() -> bool: return state.health < health_before, 5.0)
+	_check(state.health == health_before - 8.0 and not player._flame.visible, "with the torch put away it bites for 8")
+	await _clear_field(leg)
+	state.heal(100.0)
+
+	# The revolver.
+	inventory.remove_at(1)
+	inventory.remove_at(2)
+	inventory.add(&"revolver")
+	inventory.add(&"ammo", 12)
+	state.set_loaded_rounds(6)
+	player.teleport(field)
+	_press_key(KEY_2)
+	await _frames(5)
+	_check(hud.status_text() == "Revolver  6 / 12   [R] reload", "the HUD shows the rounds in the gun and the spare ammo")
+	var far := _dummy(leg, &"husk", field + Vector3(20.0, -0.05, 0.0))
+	var listener: Enemy = leg.spawn_enemy(&"husk", field + Vector3(-60.0, -0.05, 0.0))
+	var deaf: Enemy = leg.spawn_enemy(&"husk", field + Vector3(-130.0, -0.05, 0.0))
+	await _frames(20)
+	_check(listener.mode == Enemy.Mode.IDLE and deaf.mode == Enemy.Mode.IDLE, "husks 60 m and 130 m away are unaware")
+	await _strike(player, far)
+	_check(not is_instance_valid(far) and state.loaded_rounds == 5 and _coin_drops().size() == 1,
+		"a revolver shot kills a husk 20 m away")
+	_check(hud.status_text() == "Revolver  5 / 12   [R] reload", "and uses a round")
+	_check(listener.mode == Enemy.Mode.CHASE and deaf.mode == Enemy.Mode.IDLE, "the shot is heard 60 m away, not 130 m")
+	await _clear_field(leg)
+	player.pitch = 1.2
+	await _press_attack()
+	_check(state.loaded_rounds == 4, "a shot in the air is a round wasted")
+	player.pitch = 0.0
+	Input.action_press(&"attack")
+	await _frames(FPS)
+	Input.action_release(&"attack")
+	await _frames(30)
+	_check(state.loaded_rounds == 1, "held down, it fires every 0.45 s")
+	await _press_attack()
+	_notices.clear()
+	await _press_attack()
+	_check(state.loaded_rounds == 0 and _notices.has("Empty - press R to reload"), "an empty gun only clicks")
+	_notices.clear()
+	_press_key(KEY_R)
+	await _frames(3)
+	_check(state.loaded_rounds == 6 and inventory.count_of(&"ammo") == 6 and _notices == ["Reloaded"], "R reloads it from the ammo")
+	await _press_attack(20)
+	_check(state.loaded_rounds == 6, "reloading takes a moment")
+	await _frames(FPS)
+	await _press_attack()
+	_check(state.loaded_rounds == 5, "then it shoots again")
+	state.set_loaded_rounds(0)
+	_press_key(KEY_R)
+	await _frames(90)
+	state.set_loaded_rounds(0)
+	_notices.clear()
+	_press_key(KEY_R)
+	await _frames(3)
+	_check(state.loaded_rounds == 0 and inventory.count_of(&"ammo") == 0 and _notices == ["No ammo left"], "without ammo there is nothing to reload")
+
+	# Bandages.
+	inventory.add(&"bandage", 2)
+	_press_key(KEY_3)
+	state.take_damage(state.health - 50.0)
+	await _frames(5)
+	_notices.clear()
+	await _press_attack(50)
+	_check(state.health == 90.0 and inventory.count_of(&"bandage") == 1 and _notices == ["+40 health"] and hud.health_text() == "90",
+		"using a bandage heals 40")
+	await _press_attack(50)
+	_check(state.health == 100.0 and inventory.count_of(&"bandage") == 0, "the next one tops health up to 100")
+	inventory.add(&"bandage")
+	_notices.clear()
+	await _press_attack(50)
+	_check(inventory.count_of(&"bandage") == 1 and _notices == ["You are not hurt"], "an unhurt player keeps the bandage")
+
+
+func _test_combat_on_railcar() -> void:
+	print("combat on the railcar")
+	var leg := await _load_leg(7)
+	var player: Player = leg.player
+	var car: Railcar = leg.railcar
+	var state := player.state
+
+	# Ramming.
+	await _board(leg)
+	var husk := _dummy(leg, &"husk", car.to_global(Vector3(60.0, 0.0, 0.0)))
+	var alpha := _dummy(leg, &"alpha_wolf", car.to_global(Vector3(80.0, 0.0, 0.0)))
+	car.set_throttle(true)
+	await _until(func() -> bool: return car.distance > 185.0, 20.0)
+	var drops := _coin_drops()
+	_check(not is_instance_valid(husk) and drops.size() == 1 and absf(drops[0].global_position.z) > 2.0,
+		"at full speed the railcar kills a husk on the track and throws it clear")
+	_check(state.kills == 0, "which is nobody's kill")
+	_check(is_instance_valid(alpha) and alpha.health == 30.0 and absf(alpha.global_position.z) > 2.0,
+		"an alpha wolf survives the 60 damage and is thrown aside")
+	car.set_throttle(false)
+	await _until(func() -> bool: return car.speed == 0.0, 5.0)
+	await _clear_field(leg)
+
+	var slow := _dummy(leg, &"husk", car.to_global(Vector3(Railcar.FRONT + 0.5, 0.0, 0.0)))
+	var pushed_from := slow.global_position
+	car.set_throttle(true)
+	await _frames(int(1.5 * FPS))
+	_check(car.speed < 3.0 and slow.health == 40.0 and slow.global_position.distance_to(pushed_from) > 1.0,
+		"at walking pace an enemy on the track is only pushed along")
+	await _until(func() -> bool: return slow.health < 40.0, 3.0)
+	_check(car.speed >= Railcar.RAM_SPEED and car.speed < 4.2 and absf(slow.health - 20.0) < 1.0,
+		"from 4 m/s on it is rammed, for 5 damage per m/s")
+	car.set_throttle(false)
+	await _until(func() -> bool: return car.speed == 0.0, 5.0)
+	await _clear_field(leg)
+
+	# Boarding.
+	car.place_at(100.0)
+	await _board(leg)
+	var boarder: Enemy = leg.spawn_enemy(&"husk", car.to_global(Vector3(Railcar.REAR - 6.0, 0.0, 0.0)))
+	var aboard := func(enemy: Enemy) -> bool:
+		return enemy.carrier == car and car.to_local(enemy.global_position).y > Railcar.DECK_TOP - 0.05
+	await _until(func() -> bool: return aboard.call(boarder), 10.0)
+	_check(aboard.call(boarder), "a husk behind the stopped railcar climbs its steps onto the deck")
+	await _until(func() -> bool: return state.health < 100.0, 6.0)
+	_check(state.health == 90.0, "and attacks the driver")
+	car.set_throttle(true)
+	await _frames(3 * FPS)
+	var riding := car.to_local(boarder.global_position)
+	_check(car.distance > 105.0 and riding.x > Railcar.DECK_REAR and riding.x < Railcar.FRONT and absf(riding.z) < Railcar.HALF_WIDTH
+		and absf(riding.y - Railcar.DECK_TOP) < 0.05, "once aboard it rides along when the railcar leaves")
+	car.set_throttle(false)
+	await _until(func() -> bool: return car.speed == 0.0, 5.0)
+	await _clear_field(leg)
+	state.heal(100.0)
+
+	await _board(leg)
+	var beside: Enemy = leg.spawn_enemy(&"husk", car.to_global(Vector3(-0.3, 0.0, 5.0)))
+	await _until(func() -> bool: return state.health < 100.0, 8.0)
+	_check(state.health == 90.0 and not aboard.call(beside) and absf(beside.global_position.y) < 0.05,
+		"a husk coming from the side hits the driver from the ground")
+	await _clear_field(leg)
+	state.heal(100.0)
+
+	# Standing on the far edge of the deck, out of its reach.
+	player.teleport(car.to_global(Vector3(-0.3, Railcar.DECK_TOP + 0.02, -0.85)))
+	var flanker: Enemy = leg.spawn_enemy(&"husk", car.to_global(Vector3(-1.0, 0.0, 7.0)))
+	await _until(func() -> bool: return aboard.call(flanker), 20.0)
+	_check(aboard.call(flanker) and state.health == 100.0, "one that cannot reach across the deck walks round to the steps and boards")
+
+
+# --- Bodies: carrying, the flatbed, the rope and the bounty -------------------------
+
+func _test_bodies() -> void:
+	print("bodies")
+	var leg := await _load_leg(7)
+	var player: Player = leg.player
+	var car: Railcar = leg.railcar
+	var state := player.state
+	var hud := player.hud
+	var inventory := state.inventory
+	var path: TrackPath = leg.path
+	var field := Vector3(40.0, 0.05, 30.0)
+
+	player.teleport(field)
+	player.yaw = -PI / 2.0
+	var alpha := _dummy(leg, &"alpha_wolf", field + Vector3(3.0, -0.05, 0.0))
+	await _frames(5)
+	alpha.take_damage(90.0, player)
+	await _frames(3)
+	var bodies := _bodies()
+	_check(bodies.size() == 1 and _coin_drops().is_empty() and state.kills == 1, "a dead alpha wolf leaves a body and no coins")
+	var body: Body = bodies[0]
+	_check(body.value == 30 and body.title == "Alpha wolf" and absf(body.global_position.y) < 0.01
+		and body.global_position.distance_to(field + Vector3(3.0, -0.05, 0.0)) < 0.1, "the body lies where it fell and is worth $30")
+
+	await _aim(player, body.global_position + Vector3(-2.0, 0.05, 0.0), body.global_position + Vector3(0.0, 0.3, 0.0))
+	_check(player.focus_prompt == "Pick up the alpha wolf's body - bounty $30", "looking at it offers to pick it up")
+	_press_key(KEY_E)
+	await _frames(3)
+	_check(player.carried_body == body and hud.status_text() == "Carrying the alpha wolf's body  -  [G] put it down",
+		"E lifts the body, and the HUD says so")
+	_check(not player._hand.visible and player.focus_prompt == "", "the hands are full: the item in hand is put away")
+
+	var start := player.global_position
+	await _hold([&"move_forward"], 1.0)
+	var paced := start.distance_to(player.global_position)
+	_check(paced > 3.1 and paced < 3.5, "carrying it slows walking by 30%% (%.2f m in 1 s)" % paced)
+	await _frames(10)
+	var bystander := _dummy(leg, &"husk", player.global_position + Vector3(1.6, -0.05, 0.0))
+	await _frames(3)
+	await _strike(player, bystander)
+	_press_key(KEY_2)
+	await _frames(3)
+	_check(bystander.health == 40.0 and inventory.selected == 0, "with a body in the arms there is no fighting or changing items")
+	await _clear_field(leg)
+
+	player.yaw = -PI / 2.0
+	player.pitch = 0.0
+	var feet := player.global_position
+	_press_key(KEY_G)
+	await _frames(3)
+	_check(player.carried_body == null and body.get_parent() == leg
+		and body.global_position.distance_to(Vector3(feet.x + 1.2, 0.0, feet.z)) < 0.1 and player._hand.visible,
+		"G lays it on the ground in front of the player")
+
+	# The flatbed.
+	await _look(player, body, 0.3)
+	_press_key(KEY_E)
+	await _frames(3)
+	player.teleport(car.to_global(Vector3(-0.6, Railcar.DECK_TOP + 0.02, 0.0)))
+	_face_along(player, car, -1.0)
+	await _frames(8)
+	_press_key(KEY_G)
+	await _frames(3)
+	_check(body.railcar == car and car.cargo_count() == 1 and body.get_parent() == car
+		and car.to_local(body.global_position).distance_to(Railcar.CARGO_PLACES[car.cargo.find(body)]) < 0.01,
+		"put down on the deck, it goes onto a cargo place of the flatbed")
+	await _look(player, body, 0.2)
+	_check(player.focus_prompt == "Pick up the alpha wolf's body - bounty $30\nNot tied down: it will slide off in curves",
+		"the prompt warns that it is loose")
+
+	var curve: TrackPiece = null
+	for piece in path.pieces:
+		if piece.turn != 0.0 and curve == null:
+			curve = piece
+	car.place_at(curve.offset - 30.0)
+	await _board(leg)
+	_notices.clear()
+	car.set_throttle(true)
+	await _until(func() -> bool: return car.distance > curve.offset, 12.0)
+	_check(body.railcar == car and car.speed > Railcar.SLIDE_SPEED, "on straight track a loose body stays put at any speed")
+	await _until(func() -> bool: return body.railcar == null, 6.0)
+	var slid_after := (car.distance - curve.offset) / car.speed
+	var frame := path.transform_at(path.closest_distance(body.global_position))
+	var landed := frame.affine_inverse() * body.global_position
+	_check(body.railcar == null and car.cargo_count() == 0 and body.get_parent() == leg and slid_after > 1.0 and slid_after < 2.2,
+		"about 1.5 s into a fast curve it slides off the flatbed")
+	_check(absf(absf(landed.z) - 3.0) < 0.4 and landed.z * curve.turn > 0.0 and absf(body.global_position.y) < 0.01,
+		"and lands beside the track on the outside of the bend (%.1f m out)" % absf(landed.z))
+	_check(_notices.has("A body slid off the flatbed - tie bodies down with rope"), "the driver is told")
+	car.set_throttle(false)
+	await _until(func() -> bool: return car.speed == 0.0, 5.0)
+
+	# The rope.
+	await _aim(player, body.global_position + frame.basis.z * signf(landed.z) * 2.2 + Vector3(0.0, 0.05, 0.0),
+		body.global_position + Vector3(0.0, 0.3, 0.0))
+	_press_key(KEY_E)
+	await _frames(3)
+	_check(player.carried_body == body, "it can be picked up again")
+	player.teleport(car.to_global(Vector3(-0.6, Railcar.DECK_TOP + 0.02, 0.0)))
+	_face_along(player, car, -1.0)
+	await _frames(8)
+	_press_key(KEY_G)
+	await _frames(3)
+	inventory.add(&"rope")
+	_press_key(KEY_2)
+	await _look(player, body, 0.2)
+	_check(player.focus_prompt == "Pick up the alpha wolf's body - bounty $30\n[Left mouse] Tie it down with the rope",
+		"with a rope in hand the prompt offers to tie it down")
+	_notices.clear()
+	await _press_attack()
+	_check(body.tied and inventory.count_of(&"rope") == 0 and _notices == ["Tied down"], "the left mouse button ties it down and uses the rope")
+	_check(player.focus_prompt == "Untie and pick up the alpha wolf's body", "the prompt now offers to untie it")
+	car.place_at(curve.offset - 30.0)
+	await _board(leg)
+	car.set_throttle(true)
+	await _until(func() -> bool: return car.distance > curve.offset + curve.length, 30.0)
+	_check(body.tied and body.railcar == car and car.cargo_count() == 1
+		and car.to_local(body.global_position).distance_to(Railcar.CARGO_PLACES[car.cargo.find(body)]) < 0.01,
+		"a tied body rides through the whole curve")
+	car.set_throttle(false)
+	await _until(func() -> bool: return car.speed == 0.0, 5.0)
+	await _look(player, body, 0.2)
+	_press_key(KEY_E)
+	await _frames(3)
+	_check(player.carried_body == body and not body.tied and inventory.count_of(&"rope") == 1 and car.cargo_count() == 0,
+		"picking it up unties it and gives the rope back")
+
+	var extras: Array[Body] = []
+	for i in 4:
+		var extra := Body.create(&"alpha_wolf")
+		car.load_body(extra, car.global_position)
+		extras.append(extra)
+	player.teleport(car.to_global(Vector3(-0.6, Railcar.DECK_TOP + 0.02, 0.0)))
+	_face_along(player, car, -1.0)
+	await _frames(8)
+	_notices.clear()
+	_press_key(KEY_G)
+	await _frames(3)
+	_check(car.cargo_count() == 4 and player.carried_body == body and _notices == ["The flatbed is full"],
+		"the flatbed holds four bodies and refuses a fifth")
+	for extra in extras:
+		car.unload_body(extra)
+		extra.free()
+
+	# The bounty.
+	var station: Station = leg.stations[0]
+	var square := station.bounty
+	_check(square.global_position.distance_to(Vector3(-11.5, 0.0, -5.8)) < 0.01, "Station 1 has a bounty square at the end of its platform")
+	player.teleport(Vector3(-8.0, 0.05, -2.0))
+	player.yaw = 0.0
+	player.pitch = 0.0
+	await _frames(8)
+	_notices.clear()
+	_press_key(KEY_G)
+	await _frames(3)
+	_check(is_instance_valid(body) and body.get_parent() == leg and _notices.is_empty(), "a body laid beside the square is not bought")
+	await _look(player, body, 0.3)
+	_press_key(KEY_E)
+	await _frames(3)
+	player.teleport(square.global_position + Vector3(0.0, 0.05, 1.0))
+	player.yaw = 0.0
+	await _frames(8)
+	var money := state.money
+	_press_key(KEY_G)
+	await _frames(30)
+	_check(not is_instance_valid(body) and _bodies().is_empty() and player.carried_body == null, "laid on the square, the body disappears")
+	_check(_notices == ["Bounty paid: $30 for the alpha wolf"], "the office announces the bounty")
+	var bag := _nearest_money_bag(square.global_position)
+	_check(bag != null and bag.amount == 30 and absf(bag.global_position.y) < 0.01 and state.money == money,
+		"and a money bag with $30 drops out")
+	await _look(player, bag, 0.25)
+	_press_key(KEY_E)
+	await _frames(3)
+	_check(state.money == money + 30, "which is the player's to take")
+
+	# Dying on the deck.
+	car.place_at(100.0)
+	var stowaway := _dummy(leg, &"alpha_wolf", car.to_global(Vector3(-2.0, Railcar.DECK_TOP, 0.3)))
+	await _frames(3)
+	stowaway.take_damage(90.0, player)
+	await _frames(3)
+	bodies = _bodies()
+	_check(bodies.size() == 1 and bodies[0].railcar == car and car.cargo_count() == 1,
+		"an alpha wolf killed on the deck drops straight onto the flatbed")
+
+
+# --- The zone's own enemies ---------------------------------------------------------
+
+func _test_zone_enemies() -> void:
+	print("zone enemies")
+	var leg := await _load_leg(7, true)
+	var player: Player = leg.player
+	var car: Railcar = leg.railcar
+	var path: TrackPath = leg.path
+	var expected := 0
+	for i in path.pieces.size():
+		expected += DryFlats.spawn_plan(path.pieces[i], i, 1).size()
+	var alphas: Array = leg.enemies.filter(func(enemy: Enemy) -> bool: return enemy.def.id == &"alpha_wolf")
+	_check(leg.enemies.size() == expected and expected >= 9, "the zone is filled from its spawn plan (%d enemies on this track)" % expected)
+	_check(alphas.size() == 1, "among them one alpha wolf")
+	await _frames(2 * FPS)
+	_check(leg.enemies.all(func(enemy: Enemy) -> bool: return enemy.mode == Enemy.Mode.IDLE) and player.state.health == 100.0,
+		"at Station 1 nothing is hunting the player yet")
+	var grounded: bool = leg.enemies.all(func(enemy: Enemy) -> bool: return absf(enemy.global_position.y) < 0.05)
+	_check(grounded, "every enemy stands on the ground")
+
+	var pile: Diggable = leg.rubble[0]
+	var at: float = pile.get_meta(&"distance")
+	car.place_at(at - 90.0)
+	await _board(leg)
+	car.set_throttle(true)
+	await _until(func() -> bool: return not car.throttle, 20.0)
+	var hunting := 0
+	for enemy: Enemy in leg.enemies:
+		if (enemy.def.id == &"husk" and enemy.mode != Enemy.Mode.IDLE
+				and enemy.global_position.distance_to(pile.global_position) < 40.0):
+			hunting += 1
+	_check(hunting >= 3, "the noise of the railcar wakes the husks lying in ambush by the rubble (%d coming)" % hunting)
+	await _until(func() -> bool: return player.state.health < 100.0, 25.0)
+	_check(player.state.health < 100.0, "left alone, they reach the stopped railcar and attack")
+
+
+# --- Death ---------------------------------------------------------------------------
+
+func _test_death() -> void:
+	print("death")
+	var leg := await _load_leg(7)
+	var player: Player = leg.player
+	var state := player.state
+	var field := Vector3(40.0, 0.05, 30.0)
+	player.teleport(field)
+	state.take_damage(95.0)
+	await _frames(5)
+	_check(state.health == 5.0 and player.hud.health_text() == "5" and leg.run_over == null, "a badly hurt player is still in the run")
+	var husk: Enemy = leg.spawn_enemy(&"husk", field + Vector3(3.0, -0.05, 0.0))
+	await _until(func() -> bool: return not state.is_alive(), 6.0)
+	await _frames(5)
+	_check(not state.is_alive() and player.hud.health_text() == "0", "the next blow kills")
+	_check(leg.run_over != null and Game.is_cursor_free() and player.movement_locked, "the run is over: a screen says so and frees the cursor")
+	var at := player.global_position
+	await _hold([&"move_forward"], 0.5)
+	Input.action_press(&"attack")
+	await _frames(20)
+	Input.action_release(&"attack")
+	_check(player.global_position.distance_to(at) < 0.05 and husk.health == 40.0, "the dead neither walk nor fight")
+	await _frames(FPS)
+	_check(husk.mode == Enemy.Mode.IDLE, "the husk loses interest")
+	_press_key(KEY_ENTER)
+	await _wait_for_scene(Game.LOBBY_SCENE)
+	_check(_current_path() == Game.LOBBY_SCENE and not Game.is_in_run() and not Game.is_cursor_free(), "Enter returns to the lobby")
+	leg = await _load_leg(7)
+	_check(leg.player.state.health == 100.0 and leg.run_over == null and not leg.player.movement_locked, "the next run starts healthy")
 
 
 func _test_pause() -> void:
@@ -1148,6 +1668,127 @@ func _test_store_rules() -> void:
 		"arriving at a new station is recorded once")
 
 
+# --- Combat and spawn rules, without a scene ---------------------------------------
+
+func _test_combat_rules() -> void:
+	print("combat rules")
+	var config := RunConfig.new()
+	config.member_ids = PackedInt32Array([1])
+	var run := RunState.new(config)
+	var state := run.player_state(1)
+	var inventory := state.inventory
+	var deaths := [0]
+	state.died.connect(func() -> void: deaths[0] += 1)
+	_check(state.health == 100.0 and state.is_alive(), "players start with 100 health")
+	_check(run.request_damage(1, 30.0) == RunState.Result.OK and state.health == 70.0, "damage lowers it")
+	_check(run.request_damage(9, 5.0) == RunState.Result.UNKNOWN_PLAYER, "strangers cannot be hurt")
+
+	_check(run.request_heal(1) == RunState.Result.NO_ITEM and state.health == 70.0, "healing needs a healing item in hand")
+	inventory.add(&"bandage", 2)
+	inventory.select(1)
+	_check(run.request_heal(1) == RunState.Result.OK and state.health == 100.0 and inventory.count_of(&"bandage") == 1,
+		"a bandage heals 40, never past 100, and is used up")
+	_check(run.request_heal(1) == RunState.Result.NOT_HURT and inventory.count_of(&"bandage") == 1,
+		"at full health the bandage is kept")
+
+	inventory.select(0)
+	_check(run.request_fire(1) == RunState.Result.NO_ITEM and run.request_reload(1) == RunState.Result.NO_ITEM,
+		"a shovel cannot shoot or be reloaded")
+	state.add_money(105)
+	_check(run.request_buy(1, &"revolver", 2) == RunState.Result.OK and state.loaded_rounds == 6,
+		"a revolver is sold loaded with 6 rounds")
+	inventory.select(2)
+	for i in 6:
+		run.request_fire(1)
+	_check(state.loaded_rounds == 0 and run.request_fire(1) == RunState.Result.NO_AMMO, "six shots empty it")
+	_check(run.request_reload(1) == RunState.Result.NO_AMMO, "it cannot be reloaded without ammo")
+	run.request_buy(1, &"ammo", 2)
+	_check(run.request_reload(1) == RunState.Result.OK and state.loaded_rounds == 6 and inventory.count_of(&"ammo") == 6,
+		"reloading moves 6 rounds out of the ammo")
+	_check(run.request_reload(1) == RunState.Result.FULL and inventory.count_of(&"ammo") == 6, "a full gun takes no more")
+	run.request_fire(1)
+	run.request_fire(1)
+	_check(run.request_reload(1) == RunState.Result.OK and state.loaded_rounds == 6 and inventory.count_of(&"ammo") == 4,
+		"a partial reload takes only what is missing")
+
+	inventory.remove_at(1)
+	inventory.add(&"torch")
+	inventory.select(1)
+	_check(not run.burn_torch(1, 299.0) and inventory.count_of(&"torch") == 1, "a torch burns for five minutes")
+	_check(run.burn_torch(1, 1.5) and inventory.count_of(&"torch") == 0 and state.torch_left == 300.0,
+		"then it is gone, and the next torch starts fresh")
+	inventory.select(0)
+	_check(not run.burn_torch(1, 1000.0), "nothing burns while no torch is in hand")
+
+	run.request_damage(1, 250.0)
+	_check(state.health == 0.0 and not state.is_alive() and deaths[0] == 1, "health stops at zero and the player dies once")
+	_check(run.request_damage(1, 5.0) == RunState.Result.DEAD and run.request_heal(1) == RunState.Result.DEAD
+		and run.request_fire(1) == RunState.Result.DEAD and deaths[0] == 1, "the dead take no damage, healing or shots")
+
+	var husk := EnemyDb.get_def(&"husk")
+	var wolf := EnemyDb.get_def(&"fog_wolf")
+	var alpha := EnemyDb.get_def(&"alpha_wolf")
+	_check(husk.max_health == 40.0 and husk.coins == 3 and husk.body_value == 0 and not husk.fears_fire,
+		"a husk has 40 health and is worth $3")
+	_check(wolf.max_health == 30.0 and wolf.coins == 4 and wolf.fears_fire and wolf.speed > husk.speed * 2.0,
+		"a fog wolf has 30 health, is worth $4, is fast and fears fire")
+	_check(alpha.max_health == 90.0 and alpha.coins == 0 and alpha.body_value == 30 and not alpha.fears_fire,
+		"an alpha wolf has 90 health and pays only as a body, $30")
+
+
+func _test_spawn_rules() -> void:
+	print("spawn rules")
+	var quiet_ok := true
+	var ambush_ok := true
+	var lair_ok := true
+	var clear_ok := true
+	var spaced_ok := true
+	var crowd_ok := true
+	var total := 0
+	for layout_seed in 100:
+		var path := TrackLayout.generate(layout_seed, 1)
+		for i in path.pieces.size():
+			var piece := path.pieces[i]
+			var plan := DryFlats.spawn_plan(piece, i, 1)
+			total += plan.size()
+			var kinds := {}
+			for spawn in plan:
+				kinds[spawn.kind] = kinds.get(spawn.kind, 0) + 1
+				var centre := path.transform_at(path.closest_distance(spawn.at)).origin
+				clear_ok = clear_ok and spawn.at.distance_to(centre) > 9.0
+			for a in plan.size():
+				for b in a:
+					spaced_ok = spaced_ok and plan[a].at.distance_to(plan[b].at) > 1.0
+			if piece.feature == TrackPiece.Feature.STATION or i <= 1:
+				quiet_ok = quiet_ok and plan.is_empty()
+			if piece.feature == TrackPiece.Feature.RUBBLE:
+				var pile := piece.transform_at(piece.feature_along).origin
+				ambush_ok = ambush_ok and kinds.size() == 1 and kinds.get(&"husk", 0) >= 3 and kinds.get(&"husk", 0) <= 4
+				for spawn in plan:
+					var gap: float = spawn.at.distance_to(pile)
+					ambush_ok = ambush_ok and gap > 15.0 and gap < 31.0
+				crowd_ok = crowd_ok and DryFlats.spawn_plan(piece, i, 4).size() == roundi(plan.size() * 2.5)
+			if piece.feature == TrackPiece.Feature.TOWER:
+				lair_ok = lair_ok and kinds.size() == 2 and kinds.get(&"alpha_wolf", 0) == 1 and kinds.get(&"fog_wolf", 0) == 2
+				crowd_ok = crowd_ok and DryFlats.spawn_plan(piece, i, 4).size() == 6
+	_check(quiet_ok, "stations and the first stretch out of them have no enemies")
+	_check(ambush_ok, "3 or 4 husks lie in ambush 15 to 31 m from every rubble pile")
+	_check(lair_ok, "one alpha wolf and two fog wolves lair at every water tower")
+	_check(clear_ok, "nothing spawns within 9 m of the track")
+	_check(spaced_ok, "members of a group do not stand inside each other")
+	_check(crowd_ok, "a party of four meets groups two and a half times as large, but still one alpha")
+	_check(total > 2000 and total < 4500, "a zone holds about 30 enemies (%.1f on average)" % (total / 100.0))
+	var path := TrackLayout.generate(7, 1)
+	var same := true
+	for i in path.pieces.size():
+		var first := DryFlats.spawn_plan(path.pieces[i], i, 1)
+		var second := DryFlats.spawn_plan(path.pieces[i], i, 1)
+		same = same and first.size() == second.size()
+		for j in mini(first.size(), second.size()):
+			same = same and first[j].kind == second[j].kind and first[j].at.is_equal_approx(second[j].at)
+	_check(same, "the same track always holds the same enemies")
+
+
 # --- Track layout and geometry, without a scene ----------------------------------
 
 func _test_track_rules() -> void:
@@ -1267,13 +1908,65 @@ func _load_lobby() -> Node3D:
 	return get_tree().current_scene
 
 
-func _load_leg(run_seed: int) -> Node3D:
+## Starts a run. The zone is empty of enemies unless asked for, so that each
+## test meets only the ones it brings.
+func _load_leg(run_seed: int, with_enemies := false) -> Node3D:
 	var config := RunConfig.new()
 	config.member_ids = PackedInt32Array([Game.LOCAL_PLAYER_ID])
 	config.run_seed = run_seed
+	Game.enemies_enabled = with_enemies
 	await Game.start_run(config)
+	Game.enemies_enabled = true
 	await _frames(30)
 	return get_tree().current_scene
+
+
+## An enemy that stands still and does nothing, to be hit.
+func _dummy(leg: Node3D, kind: StringName, at: Vector3) -> Enemy:
+	var enemy: Enemy = leg.spawn_enemy(kind, at)
+	enemy.set_physics_process(false)
+	return enemy
+
+
+## Removes every enemy and coin drop without rewards.
+func _clear_field(leg: Node3D) -> void:
+	for enemy: Enemy in leg.enemies.duplicate():
+		enemy.queue_free()
+	leg.enemies.clear()
+	for drop in get_tree().get_nodes_in_group(&"coin_drops"):
+		drop.queue_free()
+	await _frames(2)
+
+
+func _look_point(player: Player, point: Vector3) -> void:
+	var direction := (point - player.eye_transform().origin).normalized()
+	player.yaw = atan2(-direction.x, -direction.z)
+	player.pitch = asin(direction.y)
+	await _frames(2)
+
+
+## Holds the attack button long enough for one use, then waits out the cooldown.
+func _press_attack(wait := 42) -> void:
+	Input.action_press(&"attack")
+	await _frames(3)
+	Input.action_release(&"attack")
+	await _frames(wait)
+
+
+## Looks at an enemy and uses the item in hand on it once.
+func _strike(player: Player, enemy: Enemy) -> void:
+	await _look_point(player, enemy.aim_point())
+	await _press_attack()
+
+
+func _coin_drops() -> Array:
+	return get_tree().get_nodes_in_group(&"coin_drops").filter(
+		func(drop: Node) -> bool: return not drop.is_queued_for_deletion())
+
+
+func _bodies() -> Array:
+	return get_tree().get_nodes_in_group(&"bodies").filter(
+		func(body: Node) -> bool: return not body.is_queued_for_deletion())
 
 
 ## Stands the player at `from`, looking at `target`.

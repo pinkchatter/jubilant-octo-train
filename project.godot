@@ -11,8 +11,8 @@ config_version=5
 [application]
 
 config/name="Cinder Line"
-config/description="First-person co-op rail survival. Step 3: the railcar and the first stretch of track."
-config/version="0.3.0"
+config/description="First-person co-op rail survival. Step 4: combat, enemies, bodies and bounties."
+config/version="0.4.0"
 run/main_scene="res://lobby/lobby.tscn"
 config/features=PackedStringArray("4.7", "GL Compatibility")
 config/icon="res://icon.svg"
@@ -35,6 +35,7 @@ window/stretch/aspect="expand"
 3d_physics/layer_1="world"
 3d_physics/layer_2="players"
 3d_physics/layer_3="items"
+3d_physics/layer_4="enemies"
 
 [physics]
 
