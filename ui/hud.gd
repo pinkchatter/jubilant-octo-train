@@ -1,0 +1,131 @@
+class_name Hud
+extends CanvasLayer
+## Local player's heads-up display: crosshair, interact prompt, stamina, messages.
+
+const TOAST_TIME := 3.0
+const STAMINA_HIDE_DELAY := 1.2
+
+var _root: Control
+var _crosshair: ColorRect
+var _prompt: Label
+var _toast: Label
+var _location: Label
+var _stamina: ProgressBar
+var _toast_left := 0.0
+var _stamina_full_for := STAMINA_HIDE_DELAY
+
+
+func _ready() -> void:
+	# Keeps running while paused so the crosshair hides under the pause menu.
+	process_mode = Node.PROCESS_MODE_ALWAYS
+	_root = Control.new()
+	_root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(_root)
+
+	_crosshair = ColorRect.new()
+	_crosshair.color = Color(1.0, 1.0, 1.0, 0.85)
+	_crosshair.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_crosshair.anchor_left = 0.5
+	_crosshair.anchor_right = 0.5
+	_crosshair.anchor_top = 0.5
+	_crosshair.anchor_bottom = 0.5
+	_crosshair.offset_left = -2.0
+	_crosshair.offset_right = 2.0
+	_crosshair.offset_top = -2.0
+	_crosshair.offset_bottom = 2.0
+	_root.add_child(_crosshair)
+
+	_prompt = _wide_label(0.5, 28.0, 20, UiKit.TEXT)
+	_toast = _wide_label(0.74, 0.0, 22, UiKit.ACCENT)
+	_toast.modulate.a = 0.0
+
+	_location = UiKit.label("", 16, UiKit.MUTED)
+	_location.add_theme_constant_override(&"outline_size", 4)
+	_location.position = Vector2(24.0, 16.0)
+	_location.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_root.add_child(_location)
+
+	_stamina = ProgressBar.new()
+	_stamina.show_percentage = false
+	_stamina.max_value = Player.MAX_STAMINA
+	_stamina.value = Player.MAX_STAMINA
+	_stamina.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_stamina.anchor_top = 1.0
+	_stamina.anchor_bottom = 1.0
+	_stamina.offset_left = 24.0
+	_stamina.offset_right = 244.0
+	_stamina.offset_top = -38.0
+	_stamina.offset_bottom = -26.0
+	_stamina.add_theme_stylebox_override(&"background", _bar_style(Color(0.0, 0.0, 0.0, 0.55)))
+	_stamina.add_theme_stylebox_override(&"fill", _bar_style(Color(0.95, 0.8, 0.35)))
+	_stamina.modulate.a = 0.0
+	_root.add_child(_stamina)
+
+	Game.notice_posted.connect(show_toast)
+
+
+func bind(player: Player) -> void:
+	player.stamina_changed.connect(_on_stamina_changed)
+	player.focus_changed.connect(_on_focus_changed)
+
+
+func set_location(text: String) -> void:
+	_location.text = text
+
+
+func show_toast(text: String) -> void:
+	_toast.text = text
+	_toast.modulate.a = 1.0
+	_toast_left = TOAST_TIME
+
+
+func toast_text() -> String:
+	return _toast.text if _toast_left > 0.0 else ""
+
+
+func _process(delta: float) -> void:
+	# The crosshair only makes sense while the mouse steers the camera.
+	var aiming := not Game.is_cursor_free()
+	_crosshair.visible = aiming
+	_prompt.visible = aiming
+
+	if _toast_left > 0.0:
+		_toast_left -= delta
+		_toast.modulate.a = clampf(_toast_left / 0.4, 0.0, 1.0)
+
+	if _stamina.value >= _stamina.max_value:
+		_stamina_full_for += delta
+	else:
+		_stamina_full_for = 0.0
+	var target_alpha := 0.0 if _stamina_full_for >= STAMINA_HIDE_DELAY else 1.0
+	_stamina.modulate.a = move_toward(_stamina.modulate.a, target_alpha, delta * 4.0)
+
+
+func _on_stamina_changed(value: float) -> void:
+	_stamina.value = value
+
+
+func _on_focus_changed(prompt: String) -> void:
+	_prompt.text = "" if prompt.is_empty() else "[E] %s" % prompt
+
+
+func _wide_label(anchor_y: float, offset_y: float, size: int, color: Color) -> Label:
+	var node := UiKit.label("", size, color)
+	node.add_theme_constant_override(&"outline_size", 5)
+	node.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	node.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	node.anchor_right = 1.0
+	node.anchor_top = anchor_y
+	node.anchor_bottom = anchor_y
+	node.offset_top = offset_y
+	node.offset_bottom = offset_y + 32.0
+	_root.add_child(node)
+	return node
+
+
+func _bar_style(color: Color) -> StyleBoxFlat:
+	var style := StyleBoxFlat.new()
+	style.bg_color = color
+	style.set_corner_radius_all(4)
+	return style
