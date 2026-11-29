@@ -15,7 +15,7 @@ const STARTER_ITEM := &"stone_shovel"
 const STARTER_BAG_MONEY := 50
 
 var config: RunConfig
-## Number of the station the party is at.
+## Number of the station the railcar last arrived at.
 var station := 1
 ## Railcar tank, 0 to 1.
 var fuel := STARTING_FUEL
@@ -44,12 +44,13 @@ func request_collect_money(player_id: int, amount: int) -> Result:
 	return Result.OK
 
 
-func request_buy(player_id: int, item_id: StringName) -> Result:
+## Buys one purchase of an item at the store of station `at_station`.
+func request_buy(player_id: int, item_id: StringName, at_station: int) -> Result:
 	var state := player_state(player_id)
 	if state == null:
 		return Result.UNKNOWN_PLAYER
 	var def := ItemDb.get_def(item_id)
-	if def == null or def.price <= 0 or def.min_station > station:
+	if def == null or def.price <= 0 or def.min_station > at_station:
 		return Result.NOT_SOLD
 	if state.money < def.price:
 		return Result.NO_MONEY
@@ -75,3 +76,19 @@ func request_load_fuel(player_id: int) -> Result:
 	fuel = minf(fuel + def.fuel_value, 1.0)
 	fuel_changed.emit(fuel)
 	return Result.OK
+
+
+## The railcar uses up part of its tank.
+func burn_fuel(amount: float) -> void:
+	if amount <= 0.0 or fuel <= 0.0:
+		return
+	fuel = maxf(fuel - amount, 0.0)
+	fuel_changed.emit(fuel)
+
+
+## Records that the railcar has stopped at a station. True if it is a new one.
+func request_arrive(station_number: int) -> bool:
+	if station_number == station:
+		return false
+	station = station_number
+	return true

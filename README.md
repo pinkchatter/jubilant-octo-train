@@ -26,13 +26,30 @@ portal owner gets a **Start now** button.
 - The **general store** sells coal ($15), bandages ($10), torches ($10), rope
   ($10), hatchets ($25) and swords ($60). Look at an item and press E to buy it.
 - You carry four slots. Coal and bandages stack up to four in one slot.
-- The **railcar** behind you starts with 65% fuel. Carry coal to its glowing
-  firebox and press E: each coal adds 25%.
 - Items can be dropped and picked up again.
 
-Not in yet: the items cannot be used (no swinging, healing or torchlight), and
-the railcar does not move. Those arrive with combat and the track. The way
-back to the lobby is in the Esc menu.
+### Step 3: the railcar and the Dry Flats
+
+- The **railcar** waits on the track behind you. Climb aboard by the steps at
+  its back, or jump onto the deck.
+- It starts with 65% fuel. Look at the glowing **firebox** and press E to burn
+  a coal (+25%) or a plank (+10%).
+- The **throttle** lever on the right sets it going and stops it. The
+  **reverser** on the left switches between forward and reverse while stopped.
+- You can walk, jump and drop items on the moving railcar. The throttle stays
+  set when you leave the controls.
+- Fuel burns as you go: a full tank lasts 4 km and **Station 2 is 3 km away**,
+  so the starting fuel is not quite enough.
+- The track is different every run. On the way there are **rubble piles** that
+  stop the railcar until you dig them away with the shovel, **buried caches**
+  marked by a red rag that hold money, **barns** with planks and a **wrecked
+  cart** with coal.
+- The fog closes in 150 m from the track and turns you back.
+- **Station 2** has a store that also sells revolvers ($90) and ammo ($15).
+  The line ends there for now.
+
+Not in yet: enemies and combat, so apart from the shovel the items cannot be
+used. There is no sound. The way back to the lobby is in the Esc menu.
 
 ## Controls
 
@@ -42,7 +59,7 @@ back to the lobby is in the Esc menu.
 | Look | Mouse |
 | Jump | Space |
 | Sprint (uses stamina) | Shift |
-| Interact: pick up, buy, load fuel | E |
+| Interact: pick up, buy, dig, load fuel, pull a lever | E |
 | Choose item | 1-4 or mouse wheel |
 | Drop the held item | G |
 | Menu: sensitivity, field of view, fullscreen, return to lobby, quit | Esc |
@@ -59,12 +76,16 @@ F5, or run it from a terminal:
 godot --path .
 ```
 
+To start at Station 1 without going through the lobby, run the scene
+`res://run/leg.tscn`.
+
 ## Tests
 
-The game is covered by end-to-end checks that drive it through simulated
-input (walking, jumping, the stairs, fences, doors, the portal flow, the money
-bag, buying, the hotbar, dropping items, fuelling and the pause menu), plus
-rule checks for the portals, the inventory and the store:
+The game is covered by end-to-end checks that play it through simulated
+input: the lobby and portals, the store and hotbar, boarding and driving the
+railcar, riding through curves, rubble, caches and a whole trip from Station
+1 to Station 2. Rule checks cover the portals, the inventory, the store and
+the track generator.
 
 ```
 godot --headless --path . --import
@@ -91,17 +112,20 @@ godot --headless --path . --export-release "Linux" builds/linux/CinderLine.x86_6
 | `player/` | First-person character controller |
 | `items/` | Item definitions, inventory, world pickups and money bags |
 | `lobby/` | Dusthaven Junction, the party portals and their UI |
-| `station/` | Station 1 and its store |
-| `railcar/` | The railcar, its firebox and fuel gauge |
-| `ui/` | HUD (wallet, hotbar, prompts), pause menu, shared UI styling |
-| `world/` | Greybox geometry helpers, props, track, interactable objects, sky and fog |
+| `run/` | A leg of a run: two stations and the zone of track between them |
+| `rail/` | Track geometry, the track generator and the rails |
+| `railcar/` | The railcar: driving, fuel, carrying its riders |
+| `station/` | Stations and their stores |
+| `zone/` | Zone scenery and points of interest: rubble, caches, barns |
+| `ui/` | HUD (wallet, hotbar, prompts, driving readout), pause menu, shared UI styling |
+| `world/` | Greybox geometry helpers, ground, props, interactable objects, sky and fog |
 | `tests/` | Headless end-to-end checks and screenshot capture |
 
 ## Roadmap
 
 1. **Lobby** (done)
 2. **Station 1, shop and money** (done)
-3. Railcar, fuel and the first stretch of track
+3. **Railcar, fuel and the first stretch of track** (done)
 4. Combat, enemies, bodies and bounties
 5. Zones 2-5, bosses and the day/night cycle
 6. Online multiplayer

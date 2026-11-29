@@ -5,11 +5,14 @@ extends Interactable
 const DISPLAY_SCALE := 1.4
 
 var item_id: StringName
+## Number of the station whose store this is.
+var station := 1
 
 
-static func create(id: StringName) -> ShopOffer:
+static func create(id: StringName, station_number: int) -> ShopOffer:
 	var offer := ShopOffer.new()
 	offer.item_id = id
+	offer.station = station_number
 	return offer
 
 
@@ -38,7 +41,7 @@ func interact(player: Player) -> void:
 	if Game.run == null:
 		return
 	var def := ItemDb.get_def(item_id)
-	match Game.run.request_buy(player.player_id, item_id):
+	match Game.run.request_buy(player.player_id, item_id, station):
 		RunState.Result.OK:
 			Game.notify("Bought %s for $%d" % [_title(def), def.price])
 		RunState.Result.NO_MONEY:

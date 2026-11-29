@@ -1,5 +1,5 @@
 extends Node
-## Headless end-to-end checks for the lobby, driven through real input.
+## Headless end-to-end checks for the whole game, driven through real input.
 ##
 ##   godot --headless --fixed-fps 60 --path . res://tests/test_runner.tscn
 ##
@@ -10,10 +10,17 @@ const FPS := 60
 var _checks := 0
 var _failures: Array[String] = []
 var _notices: Array[String] = []
+## While set, every rendered frame records where the railcar appears from this camera.
+var _watch_rig: Node3D
+var _watch_car: Railcar
+var _watch_seen: Array[Vector3] = []
+var _watch_fractions: Array[float] = []
 
 
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
+	# After the player, whose _process moves the camera.
+	process_priority = 100
 	Game.pause_on_focus_loss = false
 	Settings.persist = false
 	Game.notice_posted.connect(func(text: String) -> void: _notices.append(text))
@@ -24,16 +31,29 @@ func _ready() -> void:
 	await _test_portal_rules()
 	_test_inventory_rules()
 	_test_store_rules()
+	_test_track_rules()
 	await _test_movement()
 	await _test_world()
 	await _test_portal_flow()
 	await _test_station()
+	await _test_railcar()
+	await _test_zone()
+	await _test_ride_smoothness()
+	await _test_full_ride()
 	await _test_pause()
 
 	print("\n%d checks, %d failed" % [_checks, _failures.size()])
 	for failure in _failures:
 		print("  FAILED: ", failure)
 	get_tree().quit(1 if _failures.size() > 0 else 0)
+
+
+func _process(_delta: float) -> void:
+	if _watch_rig == null:
+		return
+	_watch_seen.append(_watch_rig.global_transform.affine_inverse()
+		* _watch_car.get_global_transform_interpolated().origin)
+	_watch_fractions.append(Engine.get_physics_interpolation_fraction())
 
 
 # --- Portal state machine, with several simulated players --------------------
@@ -315,13 +335,13 @@ func _test_portal_flow() -> void:
 	_check(other.state == PartyPortal.State.COUNTDOWN and other.capacity == 1, "choosing 1 starts a solo countdown")
 	await _frames(int(PartyPortal.COUNTDOWN_SOLO * FPS) - 30)
 	_check(not Game.is_in_run(), "the run does not start before the countdown ends")
-	await _wait_for_scene(Game.STATION_SCENE)
-	_check(_current_path() == Game.STATION_SCENE, "the countdown ends at Station 1")
+	await _wait_for_scene(Game.RUN_SCENE)
+	_check(_current_path() == Game.RUN_SCENE, "the countdown ends at Station 1")
 	_check(Game.is_in_run() and Game.run.config.party_size == 1 and Array(Game.run.config.member_ids) == [1],
 		"the run knows its party")
 
-	var station := get_tree().current_scene
-	player = station.player
+	var leg := get_tree().current_scene
+	player = leg.player
 	await _frames(30)
 	_check(player.is_on_floor() and not Game.is_cursor_free(), "the player has control at the station")
 	before = player.global_position
@@ -342,8 +362,9 @@ func _test_portal_flow() -> void:
 
 func _test_station() -> void:
 	print("station")
-	var station := await _load_station()
-	var player: Player = station.player
+	var leg := await _load_leg(7)
+	var station: Station = leg.stations[0]
+	var player: Player = leg.player
 	var state := player.state
 	var hud := player.hud
 	var inventory := state.inventory
@@ -353,11 +374,12 @@ func _test_station() -> void:
 	_check(hud.money_text() == "$0" and hud.slot_text(0) == "Stone shovel" and hud.slot_text(1) == "",
 		"the HUD shows the wallet and the hotbar")
 	_check(player._hand.get_child_count() == 1, "the held item is shown in the hand")
+	_check(player.global_position.distance_to(station.spawn_point()) < 0.2 and hud.location_text() == "Station 1",
+		"the run begins on the platform of Station 1")
 
-	var railcar: Railcar = station.railcar
-	var firebox_at := railcar.firebox.global_position
-	var firebox_spot := Vector3(firebox_at.x, 0.05, firebox_at.z - 1.9)
-	await _aim(player, firebox_spot, firebox_at)
+	var railcar: Railcar = leg.railcar
+	await _board(leg)
+	await _look(player, railcar.firebox)
 	_check(railcar.gauge_text() == "FUEL 65%", "the railcar's gauge shows 65% fuel")
 	_check(player.focus_prompt == "Firebox - needs coal from the store", "the firebox asks for coal")
 	_notices.clear()
@@ -426,7 +448,7 @@ func _test_station() -> void:
 	await _frames(3)
 	_check(inventory.selected == 0 and player.held_item() == &"stone_shovel", "and scrolls back")
 
-	var open_ground := Vector3(-3.0, 0.05, 5.0)
+	var open_ground := Vector3(-3.0, 0.05, -4.0)
 	player.teleport(open_ground)
 	player.yaw = 0.0
 	player.pitch = 0.0
@@ -434,36 +456,34 @@ func _test_station() -> void:
 	await _frames(8)
 	_press_key(KEY_G)
 	await _frames(3)
-	var pickups := get_tree().get_nodes_in_group(&"item_pickups")
-	_check(pickups.size() == 1 and inventory.count_of(&"coal") == 1 and hud.slot_text(1) == "Coal",
+	var dropped := _find_pickup(&"coal", leg.loot)
+	_check(dropped != null and inventory.count_of(&"coal") == 1 and hud.slot_text(1) == "Coal",
 		"G drops one of the held item")
-	var dropped: ItemPickup = pickups[0]
-	_check(dropped.item_id == &"coal" and dropped.global_position.distance_to(Vector3(-3.0, 0.0, 3.8)) < 0.1,
+	_check(dropped.get_parent() == leg and dropped.global_position.distance_to(Vector3(-3.0, 0.0, -5.2)) < 0.1,
 		"it lands on the ground in front of the player")
 	await _hold([&"move_forward"], 0.8)
-	_check(player.global_position.z < 2.4, "a dropped item does not block the way")
+	_check(player.global_position.z < -6.6, "a dropped item does not block the way")
 	await _aim(player, open_ground, dropped.global_position + Vector3(0.0, 0.1, 0.0))
 	_check(player.focus_prompt == "Pick up Coal", "looking at it offers to pick it up")
 	_press_key(KEY_E)
 	await _frames(3)
-	_check(inventory.count_of(&"coal") == 2 and get_tree().get_nodes_in_group(&"item_pickups").is_empty(),
+	_check(inventory.count_of(&"coal") == 2 and _find_pickup(&"coal", leg.loot) == null,
 		"picking it up puts it back in the stack")
 
 	_press_key(KEY_G)
 	_press_key(KEY_G)
 	_press_key(KEY_G)
 	await _frames(3)
-	pickups = get_tree().get_nodes_in_group(&"item_pickups")
-	_check(pickups.size() == 2 and inventory.count_of(&"coal") == 0 and player.held_item() == &"",
+	_check(inventory.count_of(&"coal") == 0 and player.held_item() == &"",
 		"an empty slot has nothing more to drop")
 	_check(player._hand.get_child_count() == 0, "and the hand is empty")
 	_press_key(KEY_E)
 	await _frames(3)
-	_check(inventory.count_of(&"coal") == 1 and get_tree().get_nodes_in_group(&"item_pickups").size() == 1,
+	_check(inventory.count_of(&"coal") == 1 and _find_pickup(&"coal", leg.loot) != null,
 		"one of the two is picked up again")
 
 	# The store's west wall: the item must stay on the player's side of it.
-	player.teleport(Vector3(-6.6, 0.05, -10.0))
+	player.teleport(Vector3(-6.6, 0.05, -19.0))
 	player.yaw = -PI / 2.0
 	_press_key(KEY_1)
 	await _frames(8)
@@ -474,7 +494,8 @@ func _test_station() -> void:
 	shovel.interact(player)
 	_check(inventory.id_at(0) == &"stone_shovel", "the shovel can be taken back")
 
-	await _aim(player, firebox_spot, firebox_at)
+	await _board(leg)
+	await _look(player, railcar.firebox)
 	_check(player.focus_prompt == "Load coal (+25% fuel)", "with coal the firebox offers to load it")
 	_notices.clear()
 	_press_key(KEY_E)
@@ -482,8 +503,8 @@ func _test_station() -> void:
 	_check(is_equal_approx(Game.run.fuel, 0.9) and inventory.count_of(&"coal") == 0 and _notices == ["Fuel 90%"],
 		"loading coal burns it and adds 25% fuel")
 	_check(railcar.gauge_text() == "FUEL 90%", "the gauge follows")
-	Game.run.request_buy(player.player_id, &"coal")
-	Game.run.request_buy(player.player_id, &"coal")
+	Game.run.request_buy(player.player_id, &"coal", 1)
+	Game.run.request_buy(player.player_id, &"coal", 1)
 	_press_key(KEY_E)
 	await _frames(3)
 	_check(is_equal_approx(Game.run.fuel, 1.0) and railcar.gauge_text() == "FUEL 100%", "the tank tops out at 100%")
@@ -496,12 +517,507 @@ func _test_station() -> void:
 	var lobby := await _load_lobby()
 	_check(not Game.is_in_run() and lobby.player.state == null and not lobby.player.hud._hotbar.visible,
 		"the lobby has no wallet or hotbar")
-	station = await _load_station()
-	state = station.player.state
+	leg = await _load_leg(7)
+	state = leg.player.state
 	_check(state.money == 0 and state.inventory.count_of(&"coal") == 0 and state.inventory.id_at(0) == &"stone_shovel"
-		and is_equal_approx(Game.run.fuel, 0.65) and station.money_bags.size() == 1,
+		and is_equal_approx(Game.run.fuel, 0.65) and leg.stations[0].money_bags.size() == 1,
 		"a new run starts from scratch")
 	await _load_lobby()
+
+
+# --- The railcar: boarding, driving, riding, fuel --------------------------------
+
+func _test_railcar() -> void:
+	print("railcar")
+	var leg := await _load_leg(7)
+	var player: Player = leg.player
+	var car: Railcar = leg.railcar
+	var hud := player.hud
+	var run := Game.run
+	var state := player.state
+	var path: TrackPath = leg.path
+	_check(is_equal_approx(car.distance, 100.0) and car.global_position.length() < 0.01 and car.speed == 0.0,
+		"the railcar waits at Station 1")
+	_check(player.carrier == null and hud.drive_text() == "", "on the platform there is no driving readout")
+
+	# Boarding.
+	player.teleport(car.to_global(Vector3(Railcar.REAR - 1.2, 0.05, 0.0)))
+	_face_along(player, car, 1.0)
+	await _frames(10)
+	await _hold([&"move_forward"], 1.2)
+	await _frames(10)
+	var spot := _on_car(car, player)
+	_check(absf(spot.y - Railcar.DECK_TOP) < 0.03 and spot.x > Railcar.DECK_REAR and player.is_on_floor(),
+		"the steps at the back lead up onto the deck (now at x %.2f, y %.2f)" % [spot.x, spot.y])
+	_check(player.carrier == car and hud.drive_text() == "At Station 1\nStopped\nFuel 65%",
+		"aboard, the HUD shows where the railcar is, its speed and its fuel")
+
+	player.teleport(car.to_global(Vector3(0.1, 0.05, -1.9)))
+	player.yaw = car.global_rotation.y + PI
+	player.pitch = 0.0
+	await _frames(10)
+	_check(player.carrier == null and hud.drive_text() == "", "standing beside the railcar is not riding it")
+	Input.action_press(&"jump")
+	await _hold([&"move_forward"], 0.6)
+	Input.action_release(&"jump")
+	await _frames(20)
+	spot = _on_car(car, player)
+	_check(absf(spot.y - Railcar.DECK_TOP) < 0.03 and absf(spot.z) < Railcar.HALF_WIDTH and player.carrier == car,
+		"a jump from the side lands on the deck (now at z %.2f, y %.2f)" % [spot.z, spot.y])
+
+	# Setting off.
+	await _board(leg)
+	await _look(player, car.throttle_lever, 0.3)
+	_check(player.focus_prompt == "Throttle: go forward", "the throttle lever offers to set off")
+	var seat := _on_car(car, player)
+	_press_key(KEY_E)
+	await _frames(2 * FPS)
+	_check(car.throttle and car.speed > 2.8 and car.speed < 3.1,
+		"pulling it sets the railcar moving at 1.5 m/s² (%.2f m/s after 2 s)" % car.speed)
+	_check(player.focus_prompt == "Throttle: stop", "the lever now offers to stop")
+	await _frames(7 * FPS)
+	_check(is_equal_approx(car.speed, Railcar.MAX_SPEED), "it tops out at 12 m/s")
+	_check(_on_car(car, player).distance_to(seat) < 0.02 and player.is_on_floor(),
+		"the driver stays in place on the moving deck")
+
+	var fuel_before := run.fuel
+	var from := car.distance
+	await _frames(5 * FPS)
+	var travelled := car.distance - from
+	_check(absf(travelled - 60.0) < 0.5, "at full speed it covers 60 m in 5 s")
+	_check(absf((fuel_before - run.fuel) - travelled / Railcar.TANK_RANGE) < 0.0001, "and burns a full tank every 4 km")
+	_check(hud.drive_text() == "Station 2 in %.1f km\n12 m/s forward\nFuel %d%%"
+		% [(3100.0 - car.distance) / 1000.0, roundi(run.fuel * 100.0)], "the HUD follows the ride")
+	_check(car.gauge_text() == "FUEL %d%%" % roundi(run.fuel * 100.0), "and so does the gauge on the boiler")
+
+	# Walking and jumping on the moving deck.
+	_face_along(player, car, 1.0)
+	await _hold([&"move_forward"], 0.6)
+	await _frames(10)
+	spot = _on_car(car, player)
+	var door_face := Railcar.BACKHEAD_X - 0.125 - 0.12
+	_check(absf(spot.x - (door_face - Railcar.BODY_RADIUS)) < 0.03 and absf(spot.z) < 0.03,
+		"walking forward ends at the firebox door, not inside it (x %.3f)" % spot.x)
+	_face_along(player, car, -1.0)
+	await _hold([&"move_forward"], 0.5)
+	await _frames(10)
+	var walked := spot.x - _on_car(car, player).x
+	_check(walked > 1.8 and walked < 2.6, "walking back along the deck covers the same ground as on land (%.2f m)" % walked)
+	spot = _on_car(car, player)
+	var peak := spot.y
+	Input.action_press(&"jump")
+	for i in 70:
+		await get_tree().physics_frame
+		if i == 2:
+			Input.action_release(&"jump")
+		peak = maxf(peak, _on_car(car, player).y)
+	var landed := _on_car(car, player)
+	_check(peak - spot.y > 1.0 and Vector2(landed.x - spot.x, landed.z - spot.z).length() < 0.03
+		and absf(landed.y - Railcar.DECK_TOP) < 0.03, "a jump on the moving deck comes down on the same spot")
+
+	# Things put down on the deck travel with it.
+	_press_key(KEY_G)
+	await _frames(3)
+	var shovel := _find_pickup(&"stone_shovel", [])
+	_check(shovel != null and shovel.get_parent() == car, "an item dropped on the deck belongs to the railcar")
+	var lying := car.to_local(shovel.global_position)
+	var lay_at := shovel.global_position
+	await _frames(FPS)
+	_check(car.to_local(shovel.global_position).distance_to(lying) < 0.001 and absf(lying.y - Railcar.DECK_TOP) < 0.02
+		and shovel.global_position.distance_to(lay_at) > 11.0, "it lies on the deck and rides along")
+	await _look(player, shovel, 0.05)
+	_check(player.focus_prompt == "Pick up Stone shovel", "it can be picked up on the move")
+	_press_key(KEY_E)
+	await _frames(3)
+	_check(state.inventory.id_at(0) == &"stone_shovel" and _find_pickup(&"stone_shovel", []) == null, "and is back in hand")
+
+	state.inventory.add(&"coal")
+	await _board(leg)
+	var fuel_was := run.fuel
+	await _look(player, car.firebox)
+	_check(player.focus_prompt == "Load coal (+25% fuel)", "the firebox can be fed on the move")
+	_press_key(KEY_E)
+	await _frames(3)
+	_check(run.fuel > fuel_was + 0.24 and state.inventory.count_of(&"coal") == 0, "which adds fuel while the railcar keeps going")
+
+	# Curves turn the railcar and everyone on it.
+	var curve: TrackPiece = null
+	for piece in path.pieces:
+		if piece.turn != 0.0 and curve == null:
+			curve = piece
+	_check(curve != null, "this track has a curve")
+	car.place_at(curve.offset - 20.0)
+	await _board(leg)
+	seat = _on_car(car, player)
+	var yaw_before := player.yaw
+	var heading_before := car.global_rotation.y
+	await _until(func() -> bool: return car.distance >= curve.offset + curve.length, 40.0)
+	_check(absf(wrapf(player.yaw - yaw_before, -PI, PI) - curve.turn) < 0.01
+		and absf(wrapf(car.global_rotation.y - heading_before, -PI, PI) - curve.turn) < 0.01,
+		"a curve turns the railcar and the rider's view by its 24 degrees")
+	_check(_on_car(car, player).distance_to(seat) < 0.03, "the rider keeps their place through the curve")
+
+	# Brakes.
+	await _until(func() -> bool: return is_equal_approx(car.speed, Railcar.MAX_SPEED), 10.0)
+	await _look(player, car.throttle_lever, 0.3)
+	_press_key(KEY_E)
+	await _until(func() -> bool: return not car.throttle, 1.0)
+	var braked_from := car.distance
+	await _until(func() -> bool: return car.speed == 0.0, 6.0)
+	var braking := car.distance - braked_from
+	_check(not car.throttle and braking > 13.0 and braking < 15.5,
+		"closing the throttle brakes to a stop in about 14 m (%.1f m)" % braking)
+
+	# Reverser.
+	car.set_throttle(true)
+	await _frames(FPS)
+	await _look(player, car.reverser, 0.3)
+	_check(player.focus_prompt == "Reverser - stop first", "the reverser is locked while moving")
+	_notices.clear()
+	_press_key(KEY_E)
+	await _frames(3)
+	_check(car.direction == 1 and _notices == ["Stop the railcar before changing direction"], "and says so when tried")
+	car.set_throttle(false)
+	await _until(func() -> bool: return car.speed == 0.0, 5.0)
+	await _frames(3)
+	_check(player.focus_prompt == "Reverser: set to reverse", "once stopped it offers reverse")
+	_press_key(KEY_E)
+	await _frames(3)
+	_check(car.direction == -1 and player.focus_prompt == "Reverser: set to forward", "pulling it selects reverse")
+	await _look(player, car.throttle_lever, 0.3)
+	_check(player.focus_prompt == "Throttle: go in reverse", "and the throttle now offers to back up")
+	var backed_from := car.distance
+	_press_key(KEY_E)
+	await _frames(6 * FPS)
+	_check(is_equal_approx(car.speed, -Railcar.REVERSE_SPEED) and car.distance < backed_from - 10.0, "in reverse it backs up at 6 m/s")
+	_check(hud.drive_text().begins_with("Station 1 in ") and hud.drive_text().contains("\n6 m/s reverse\n"),
+		"the HUD shows the way back")
+	car.place_at(car.min_distance + 12.0)
+	await _board(leg)
+	_notices.clear()
+	await _until(func() -> bool: return not car.throttle, 8.0)
+	_check(is_equal_approx(car.distance, car.min_distance) and car.speed == 0.0 and _notices == ["End of the line"],
+		"the buffer stop at the end of the track halts it")
+	_check(car.toggle_direction() and car.direction == 1, "and it can be set forward again")
+
+	# Stepping off a moving railcar.
+	car.set_throttle(true)
+	await _until(func() -> bool: return car.distance > 140.0 and is_equal_approx(car.speed, Railcar.MAX_SPEED), 16.0)
+	player.yaw = car.global_rotation.y
+	Input.action_press(&"move_forward")
+	await _until(func() -> bool: return player.carrier == null, 2.0)
+	Input.action_release(&"move_forward")
+	var left_at := path.closest_distance(player.global_position)
+	await _frames(FPS)
+	var slid := path.closest_distance(player.global_position) - left_at
+	_check(player.carrier == null and player.is_on_floor() and absf(player.global_position.y) < 0.03,
+		"stepping off the side lands on the ground")
+	_check(slid > 1.5 and slid < 9.0, "still carrying some of the railcar's speed (%.1f m further)" % slid)
+	_check(_on_car(car, player).x < -5.0 and player.velocity.length() < 0.01, "then standing still while the railcar drives on")
+	car.set_throttle(false)
+	await _until(func() -> bool: return car.speed == 0.0, 5.0)
+
+	# Standing in its way.
+	player.teleport(car.to_global(Vector3(Railcar.FRONT + 6.0, 0.05, 0.0)))
+	await _frames(10)
+	var pushed_from := player.global_position
+	var closest := INF
+	car.set_throttle(true)
+	for i in 8 * FPS:
+		await get_tree().physics_frame
+		closest = minf(closest, _on_car(car, player).x - Railcar.FRONT)
+	_check(closest > Railcar.BODY_RADIUS and closest <= Railcar.BUMPER,
+		"someone standing on the track is pushed ahead of the railcar, never run through (gap %.2f m)" % closest)
+	_check(player.global_position.distance_to(pushed_from) > 20.0 and player.carrier == null
+		and absf(player.global_position.y) < 0.05, "they are shoved down the line, not picked up")
+	player.yaw = car.global_rotation.y
+	await _hold([&"move_forward"], 0.6)
+	await _frames(90)
+	spot = _on_car(car, player)
+	_check(absf(spot.z) > Railcar.HALF_WIDTH + 0.3 and spot.x < Railcar.FRONT, "stepping aside lets the railcar pass")
+	car.set_throttle(false)
+	await _until(func() -> bool: return car.speed == 0.0, 5.0)
+
+	# Running dry.
+	await _board(leg)
+	run.fuel = 0.001
+	_notices.clear()
+	car.set_throttle(true)
+	await _until(func() -> bool: return run.fuel == 0.0, 5.0)
+	await _frames(3)
+	_check(car.speed > 2.0 and car.throttle and _notices == ["Out of fuel - load the firebox"],
+		"when the tank runs dry the driver is told")
+	_check(car.gauge_text() == "FUEL 0%" and hud.drive_text().ends_with("Fuel 0%"), "the gauge and the HUD read empty")
+	await _until(func() -> bool: return car.speed == 0.0, 8.0)
+	_check(car.speed == 0.0 and car.throttle, "without fuel it rolls to a stop with the throttle still open")
+	state.inventory.add(&"coal")
+	await _use(player, car.firebox)
+	await _frames(2 * FPS)
+	_check(run.fuel > 0.24 and car.speed > 2.5, "fed again, it pulls away by itself")
+	car.set_throttle(false)
+	await _until(func() -> bool: return car.speed == 0.0, 5.0)
+	run.fuel = 0.0
+	await _look(player, car.throttle_lever, 0.3)
+	_check(player.focus_prompt == "Throttle - the tank is empty", "an empty railcar says so at the throttle")
+	_notices.clear()
+	_press_key(KEY_E)
+	await _frames(3)
+	_check(not car.throttle and _notices == ["The tank is empty - load coal into the firebox"], "and will not set off")
+	run.fuel = 0.5
+
+	# Arriving.
+	var stop: float = path.pieces[-1].feature_distance()
+	car.place_at(stop - 80.0)
+	await _board(leg)
+	_notices.clear()
+	car.set_throttle(true)
+	await _until(func() -> bool: return stop - car.distance < 30.0, 15.0)
+	_check(hud.drive_text().begins_with("At Station 2"), "the HUD announces Station 2 on the approach")
+	_check(run.station == 1, "but rolling in is not yet arriving")
+	car.set_throttle(false)
+	await _until(func() -> bool: return car.speed == 0.0, 6.0)
+	await _frames(3)
+	_check(run.station == 2 and _notices == ["Arrived at Station 2"], "coming to a stop at the platform is")
+	_check(hud.location_text() == "Station 2", "the HUD names the station")
+
+	var station: Station = leg.stations[1]
+	_check(station.number == 2 and station.money_bags.is_empty(), "Station 2 has no starter money")
+	_check(station.offers.keys() == [&"coal", &"bandage", &"torch", &"rope", &"hatchet", &"sword", &"revolver", &"ammo"],
+		"its store adds the revolver and ammo")
+	state.add_money(15)
+	await _face_offer(station, player, &"ammo")
+	_check(player.focus_prompt == "Buy Ammo x12 - $15", "ammo is on the counter")
+	_press_key(KEY_E)
+	await _frames(3)
+	_check(state.inventory.count_of(&"ammo") == 12 and state.money == 0, "and can be bought there")
+
+	await _board(leg)
+	_notices.clear()
+	car.set_throttle(true)
+	await _until(func() -> bool: return not car.throttle, 12.0)
+	_check(is_equal_approx(car.distance, car.max_distance) and _notices == ["End of the line"],
+		"past Station 2 the line ends at a buffer stop")
+	_check(hud.drive_text().begins_with("At Station 2"), "which still counts as Station 2")
+
+
+# --- The Dry Flats: rubble, caches, loot, the fog ---------------------------------
+
+func _test_zone() -> void:
+	print("zone")
+	var leg := await _load_leg(7)
+	var player: Player = leg.player
+	var car: Railcar = leg.railcar
+	var state := player.state
+	var run := Game.run
+	var path: TrackPath = leg.path
+	var planks: Array = leg.loot.filter(func(pickup: ItemPickup) -> bool: return pickup.item_id == &"plank")
+	var coal: Array = leg.loot.filter(func(pickup: ItemPickup) -> bool: return pickup.item_id == &"coal")
+	_check(leg.rubble.size() == 2 and leg.caches.size() == 3, "the zone holds two rubble piles and three caches")
+	_check(planks.size() == 4 and coal.size() == 1, "four planks lie in the barns and a lump of coal by the wreck")
+
+	# Rubble on the track.
+	var pile: Diggable = leg.rubble[0]
+	var at: float = pile.get_meta(&"distance")
+	_check(pile.global_position.distance_to(path.transform_at(at).origin) < 0.01, "rubble lies on the track")
+	car.place_at(at - 45.0)
+	await _board(leg)
+	_notices.clear()
+	car.set_throttle(true)
+	await _until(func() -> bool: return not car.throttle, 12.0)
+	var halted_at := at - DryFlats.RUBBLE_CLEARANCE - Railcar.FRONT
+	_check(is_equal_approx(car.distance, halted_at) and car.speed == 0.0, "the railcar stops short of the rubble")
+	_check(_notices == ["Rubble blocks the track - clear it with the shovel"], "and says why")
+	_notices.clear()
+	await _use(player, car.throttle_lever, 0.3)
+	await _frames(10)
+	_check(is_equal_approx(car.distance, halted_at) and not car.throttle and _notices.size() == 1, "it will not push through")
+
+	_press_key(KEY_2)
+	await _aim(player, pile.to_global(Vector3(0.0, 0.05, 2.6)), pile.to_global(Vector3(0.0, 0.5, 0.0)))
+	_check(player.focus_prompt == "Rubble - hold the stone shovel to clear it", "without the shovel in hand the rubble only gives a hint")
+	_notices.clear()
+	_press_key(KEY_E)
+	await _frames(3)
+	_check(pile.digs_left == 3 and _notices == ["You need the stone shovel in your hand"], "and cannot be dug")
+	_press_key(KEY_1)
+	await _frames(3)
+	_check(player.focus_prompt == "Clear rubble - 3 digs left", "with the shovel it offers to dig")
+	_press_key(KEY_E)
+	await _frames(3)
+	_check(pile.digs_left == 2 and pile.visual.scale.x < 0.9 and player.focus_prompt == "Clear rubble - 2 digs left",
+		"each dig shrinks the pile")
+	_notices.clear()
+	_press_key(KEY_E)
+	await _frames(3)
+	_check(player.focus_prompt == "Clear rubble - 1 dig left", "down to the last dig")
+	_press_key(KEY_E)
+	await _frames(3)
+	_check(not is_instance_valid(pile) and leg.rubble.size() == 1 and _notices == ["The track is clear"],
+		"three digs clear the track")
+	await _board(leg)
+	car.set_throttle(true)
+	await _frames(6 * FPS)
+	_check(car.distance > at + 5.0, "and the railcar can go on")
+	car.set_throttle(false)
+	await _until(func() -> bool: return car.speed == 0.0, 5.0)
+
+	# A buried cache.
+	var cache: Diggable = leg.caches[0]
+	var money: int = cache.get_meta(&"money")
+	var cache_at := cache.global_position
+	var cache_gap: float = leg.track_gap(cache)
+	_check(money >= 10 and money <= 25 and money % 5 == 0 and cache_gap > 8.9 and cache_gap < 22.1,
+		"a cache holds $10 to $25 and lies 9 to 22 m from the track ($%d, %.1f m)" % [money, cache_gap])
+	await _aim(player, cache_at + Vector3(0.0, 0.05, 1.7), cache_at + Vector3(0.0, 0.2, 0.0))
+	_check(player.focus_prompt == "Dig up the cache - 2 digs left", "with the shovel a cache can be dug up")
+	_press_key(KEY_E)
+	await _frames(3)
+	_press_key(KEY_E)
+	await _frames(3)
+	var bag := _nearest_money_bag(cache_at)
+	_check(not is_instance_valid(cache) and leg.caches.size() == 2 and bag != null and bag.amount == money,
+		"two digs turn it into a money bag")
+	var had := state.money
+	await _look(player, bag, 0.25)
+	_press_key(KEY_E)
+	await _frames(3)
+	_check(state.money == had + money and not is_instance_valid(bag), "worth what the cache held")
+
+	# Fuel lying about.
+	var plank: ItemPickup = planks[0]
+	var barn: Node3D = plank.get_parent()
+	await _aim(player, barn.to_global(plank.position + Vector3(0.0, 0.02, 1.5)), plank.global_position + Vector3(0.0, 0.05, 0.0))
+	_check(player.focus_prompt == "Pick up Plank", "a plank in a barn can be picked up")
+	_press_key(KEY_E)
+	await _frames(3)
+	_check(state.inventory.count_of(&"plank") == 1 and not is_instance_valid(plank), "into the hotbar")
+	await _board(leg)
+	var fuel_was := run.fuel
+	await _look(player, car.firebox)
+	_check(player.focus_prompt == "Load plank (+10% fuel)", "and burned in the firebox")
+	_press_key(KEY_E)
+	await _frames(3)
+	_check(is_equal_approx(run.fuel, fuel_was + 0.1) and state.inventory.count_of(&"plank") == 0, "for 10% of a tank")
+
+	# The fog.
+	var open: TrackPiece = null
+	for piece in path.pieces:
+		if piece.feature == TrackPiece.Feature.NONE and open == null:
+			open = piece
+	var frame := path.transform_at(open.offset + 100.0)
+	var clear: float = leg.environment.fog_density
+	player.teleport(frame * Vector3(0.0, 0.05, 60.0))
+	await _frames(5)
+	_check(is_equal_approx(leg.environment.fog_density, clear) and absf(leg.track_gap(player) - 60.0) < 0.1,
+		"60 m from the track the air is as clear as on it")
+	_check(player.hud.location_text() == "Zone 1 - Dry Flats", "the HUD names the zone")
+	player.teleport(frame * Vector3(0.0, 0.05, 135.0))
+	player.yaw = frame.basis.get_euler().y + PI
+	player.pitch = 0.0
+	player.stamina = Player.MAX_STAMINA
+	_notices.clear()
+	await _hold([&"move_forward", &"sprint"], 5.0)
+	var gap: float = leg.track_gap(player)
+	_check(gap > 149.5 and gap < 150.01, "the fog stops anyone 150 m from the track (%.2f m)" % gap)
+	_check(_notices == ["The fog is too thick out here - stay near the track"], "and says so, once")
+	_check(leg.environment.fog_density > clear * 4.9, "out there it is five times as thick")
+	player.yaw += PI
+	await _hold([&"move_forward"], 2.0)
+	gap = leg.track_gap(player)
+	_check(gap < 143.0 and leg.environment.fog_density < clear * 4.8, "walking back in thins it again (%.1f m)" % gap)
+
+
+# --- Riding must look smooth on frames that fall between physics ticks ----------
+
+func _test_ride_smoothness() -> void:
+	print("ride smoothness")
+	var leg := await _load_leg(7)
+	var player: Player = leg.player
+	var car: Railcar = leg.railcar
+	await _board(leg)
+	car.set_throttle(true)
+	await _until(func() -> bool: return is_equal_approx(car.speed, Railcar.MAX_SPEED), 10.0)
+	# Fewer physics ticks than frames, so most frames show an in-between state.
+	Engine.physics_ticks_per_second = 45
+	for i in 10:
+		await get_tree().process_frame
+	_watch_seen.clear()
+	_watch_fractions.clear()
+	_watch_car = car
+	_watch_rig = player._rig
+	for i in 120:
+		await get_tree().process_frame
+	_watch_rig = null
+	Engine.physics_ticks_per_second = FPS
+	await _frames(5)
+
+	var wobble := 0.0
+	for seen in _watch_seen:
+		wobble = maxf(wobble, seen.distance_to(_watch_seen[0]))
+	var spread: float = _watch_fractions.max() - _watch_fractions.min()
+	_check(_watch_seen.size() >= 119 and spread > 0.5, "frames are drawn between physics ticks")
+	_check(leg.path.piece_at(car.distance).turn == 0.0 and wobble < 0.002,
+		"seen from the driving spot the moving railcar holds perfectly still (%.4f m of wobble)" % wobble)
+	car.set_throttle(false)
+
+
+# --- A whole trip from Station 1 to Station 2, played through the controls --------
+
+func _test_full_ride() -> void:
+	print("full ride")
+	var leg := await _load_leg(2024)
+	var player: Player = leg.player
+	var car: Railcar = leg.railcar
+	var station: Station = leg.stations[0]
+	var run := Game.run
+	var destination: float = leg.path.pieces[-1].feature_distance()
+
+	var bag: MoneyBag = station.money_bags[0]
+	await _aim(player, bag.global_position + Vector3(0.0, 0.05 - Station.BAG_TABLE_HEIGHT, 1.6),
+		bag.global_position + Vector3(0.0, 0.25, 0.0))
+	_press_key(KEY_E)
+	await _frames(3)
+	await _face_offer(station, player, &"coal")
+	_press_key(KEY_E)
+	await _frames(3)
+	await _board(leg)
+	await _use(player, car.firebox)
+	_check(is_equal_approx(run.fuel, 0.9) and player.state.money == 35, "one coal from the store brings the tank to 90%")
+	_notices.clear()
+	await _use(player, car.throttle_lever, 0.3)
+
+	var cleared := 0
+	var worst_slip := 0.0
+	var ticks := 0
+	var arrived := false
+	while ticks < 420 * FPS and not arrived:
+		await get_tree().physics_frame
+		ticks += 1
+		if car.throttle:
+			worst_slip = maxf(worst_slip, _on_car(car, player).distance_to(Railcar.DRIVER_SPOT))
+			if destination - car.distance < 19.0:
+				await _use(player, car.throttle_lever, 0.3)
+		elif car.speed == 0.0:
+			if absf(destination - car.distance) <= Railcar.STOP_RANGE:
+				arrived = true
+			else:
+				# Halted by rubble: get down, dig it away, climb back up and go on.
+				var pile: Diggable = leg.rubble[0]
+				await _aim(player, pile.to_global(Vector3(0.0, 0.05, 2.6)), pile.to_global(Vector3(0.0, 0.5, 0.0)))
+				for i in 3:
+					_press_key(KEY_E)
+					await _frames(3)
+				cleared += 1
+				await _board(leg)
+				await _use(player, car.throttle_lever, 0.3)
+	await _frames(5)
+	_check(arrived and run.station == 2 and _notices.has("Arrived at Station 2"),
+		"the railcar reaches Station 2 (%.0f s of game time)" % (ticks / float(FPS)))
+	_check(cleared == 2 and leg.rubble.is_empty(), "after clearing both rubble piles on the way")
+	_check(worst_slip < 0.1, "the driver never slips from the driving spot (%.3f m at most)" % worst_slip)
+	_check(run.fuel > 0.14 and run.fuel < 0.17, "the 3 km cost three quarters of a tank (%.1f%% left)" % (run.fuel * 100.0))
+	_check(player.hud.location_text() == "Station 2" and player.hud.drive_text().begins_with("At Station 2"),
+		"the HUD shows Station 2")
 
 
 func _test_pause() -> void:
@@ -579,33 +1095,33 @@ func _test_store_rules() -> void:
 	_check(one.money == 0 and one.inventory.id_at(0) == &"stone_shovel" and one.inventory.count_at(1) == 0,
 		"players start with a stone shovel and no money")
 	_check(is_equal_approx(run.fuel, 0.65), "the railcar starts with 65% fuel")
-	_check(run.request_buy(1, &"coal") == RunState.Result.NO_MONEY, "nothing can be bought without money")
+	_check(run.request_buy(1, &"coal", 1) == RunState.Result.NO_MONEY, "nothing can be bought without money")
 	_check(run.request_load_fuel(1) == RunState.Result.NO_FUEL_ITEM, "the firebox needs a fuel item")
 	_check(run.request_collect_money(1, 50) == RunState.Result.OK and one.money == 50 and two.money == 0,
 		"money goes to the player who picked it up")
-	_check(run.request_buy(1, &"coal") == RunState.Result.OK and one.money == 35
+	_check(run.request_buy(1, &"coal", 1) == RunState.Result.OK and one.money == 35
 		and one.inventory.count_of(&"coal") == 1, "coal costs $15")
-	_check(run.request_buy(1, &"sword") == RunState.Result.NO_MONEY and one.money == 35,
+	_check(run.request_buy(1, &"sword", 1) == RunState.Result.NO_MONEY and one.money == 35,
 		"the $60 sword is out of reach")
-	_check(run.request_buy(1, &"rifle") == RunState.Result.NOT_SOLD
-		and run.request_buy(1, &"stone_shovel") == RunState.Result.NOT_SOLD
-		and run.request_buy(1, &"no_such_item") == RunState.Result.NOT_SOLD,
+	_check(run.request_buy(1, &"rifle", 1) == RunState.Result.NOT_SOLD
+		and run.request_buy(1, &"stone_shovel", 1) == RunState.Result.NOT_SOLD
+		and run.request_buy(1, &"no_such_item", 1) == RunState.Result.NOT_SOLD,
 		"later-station, unsold and unknown items are refused")
-	_check(run.request_buy(9, &"coal") == RunState.Result.UNKNOWN_PLAYER
+	_check(run.request_buy(9, &"coal", 1) == RunState.Result.UNKNOWN_PLAYER
 		and run.request_collect_money(9, 5) == RunState.Result.UNKNOWN_PLAYER
 		and run.request_load_fuel(9) == RunState.Result.UNKNOWN_PLAYER, "strangers are refused")
-	_check(run.request_buy(1, &"bandage") == RunState.Result.OK and run.request_buy(1, &"torch") == RunState.Result.OK
+	_check(run.request_buy(1, &"bandage", 1) == RunState.Result.OK and run.request_buy(1, &"torch", 1) == RunState.Result.OK
 		and one.money == 15, "a bandage and a torch cost $10 each")
-	_check(run.request_buy(1, &"rope") == RunState.Result.NO_SPACE and one.money == 15,
+	_check(run.request_buy(1, &"rope", 1) == RunState.Result.NO_SPACE and one.money == 15,
 		"a full hotbar refuses a new kind of item and takes no money")
-	_check(run.request_buy(1, &"coal") == RunState.Result.OK and one.money == 0
+	_check(run.request_buy(1, &"coal", 1) == RunState.Result.OK and one.money == 0
 		and one.inventory.count_of(&"coal") == 2, "but an item that stacks still fits")
 	_check(run.request_load_fuel(1) == RunState.Result.OK and is_equal_approx(run.fuel, 0.9)
 		and one.inventory.count_of(&"coal") == 1, "one coal adds 25% fuel")
 	_check(run.request_load_fuel(1) == RunState.Result.OK and is_equal_approx(run.fuel, 1.0)
 		and one.inventory.count_of(&"coal") == 0, "the tank never goes above 100%")
 	one.add_money(15)
-	run.request_buy(1, &"coal")
+	run.request_buy(1, &"coal", 1)
 	_check(run.request_load_fuel(1) == RunState.Result.TANK_FULL and one.inventory.count_of(&"coal") == 1,
 		"a full tank refuses fuel and keeps the coal")
 	_check(not one.try_spend(1) and one.money == 0, "a wallet cannot go below zero")
@@ -616,10 +1132,95 @@ func _test_store_rules() -> void:
 		"Station 1 stocks six goods")
 	_check(ids.call(ItemDb.stock_for_station(4)).has(&"rifle") and not ids.call(ItemDb.stock_for_station(3)).has(&"rifle"),
 		"stronger weapons arrive at later stations")
-	run.station = 2
 	two.add_money(15)
-	_check(run.request_buy(2, &"ammo") == RunState.Result.OK and two.inventory.count_of(&"ammo") == 12 and two.money == 0,
-		"ammo is sold twelve at a time")
+	_check(run.request_buy(2, &"ammo", 1) == RunState.Result.NOT_SOLD and two.money == 15,
+		"the store at Station 1 has no ammo")
+	_check(run.request_buy(2, &"ammo", 2) == RunState.Result.OK and two.inventory.count_of(&"ammo") == 12 and two.money == 0,
+		"the store at Station 2 sells it twelve at a time")
+
+	var burning := RunState.new(config)
+	burning.burn_fuel(0.25)
+	_check(is_equal_approx(burning.fuel, 0.4), "burning fuel lowers the tank")
+	burning.burn_fuel(5.0)
+	_check(burning.fuel == 0.0, "the tank cannot go below empty")
+	_check(not burning.request_arrive(1) and burning.station == 1, "the run begins at Station 1")
+	_check(burning.request_arrive(2) and burning.station == 2 and not burning.request_arrive(2),
+		"arriving at a new station is recorded once")
+
+
+# --- Track layout and geometry, without a scene ----------------------------------
+
+func _test_track_rules() -> void:
+	print("track rules")
+	var path := TrackLayout.generate(7, 1)
+	var first: TrackPiece = path.pieces[0]
+	var last: TrackPiece = path.pieces[-1]
+	_check(path.pieces.size() == 16 and is_equal_approx(path.length, 3200.0), "a leg is 16 pieces of 200 m")
+	_check(first.feature == TrackPiece.Feature.STATION and first.station_number == 1 and first.turn == 0.0
+		and last.feature == TrackPiece.Feature.STATION and last.station_number == 2 and last.turn == 0.0,
+		"it runs from Station 1 to Station 2, both on straight track")
+	_check(is_equal_approx(last.feature_distance() - first.feature_distance(), 3000.0), "the stations are 3 km apart")
+	_check(_describe(TrackLayout.generate(7, 1)) == _describe(path), "the same seed always gives the same track")
+	_check(_describe(TrackLayout.generate(8, 1)) != _describe(path)
+		and _describe(TrackLayout.generate(7, 2)) != _describe(path), "another seed or another leg gives another track")
+
+	var expected := TrackLayout.ZONE_FEATURES.duplicate()
+	expected.append_array([TrackPiece.Feature.NONE, TrackPiece.Feature.NONE])
+	expected.sort()
+	var headings_ok := true
+	var features_ok := true
+	var joints_ok := true
+	var forward_ok := true
+	var curved := 0
+	for layout_seed in 200:
+		var track := TrackLayout.generate(layout_seed, 1)
+		var heading := 0.0
+		var features := []
+		for i in track.pieces.size():
+			var piece := track.pieces[i]
+			heading += piece.turn
+			headings_ok = headings_ok and absf(heading) <= TrackLayout.MAX_HEADING + 0.001
+			forward_ok = forward_ok and piece.transform_at(piece.length).origin.x > piece.start.origin.x + 100.0
+			if piece.turn != 0.0:
+				curved += 1
+			if i > 0:
+				var a := track.transform_at(piece.offset - 0.001)
+				var b := track.transform_at(piece.offset + 0.001)
+				joints_ok = joints_ok and a.origin.distance_to(b.origin) < 0.01 and a.basis.x.dot(b.basis.x) > 0.9999
+			if i > 0 and i < track.pieces.size() - 1:
+				features.append(piece.feature)
+		features_ok = features_ok and features[0] == TrackPiece.Feature.NONE and features[-1] == TrackPiece.Feature.NONE
+		features.sort()
+		features_ok = features_ok and features == expected
+	_check(headings_ok, "no track turns more than 48 degrees away from its start")
+	_check(forward_ok, "every piece leads onward, so a track cannot cross itself")
+	_check(joints_ok, "pieces join without a gap or a kink")
+	_check(features_ok, "every zone has 2 rubble piles, 2 barns, a wreck, 3 caches and a water tower")
+	_check(curved > 1000 and curved < 2200, "about half of the zone pieces are curves (%d of 2800)" % curved)
+
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 99
+	var worst_step := 0.0
+	var worst_found := 0.0
+	for i in 400:
+		var distance := rng.randf_range(1.0, path.length - 2.0)
+		var here := path.transform_at(distance)
+		worst_step = maxf(worst_step, absf(here.origin.distance_to(path.transform_at(distance + 1.0).origin) - 1.0))
+		var beside := here * Vector3(0.0, 0.0, rng.randf_range(-140.0, 140.0))
+		worst_found = maxf(worst_found, absf(path.closest_distance(beside) - distance))
+	_check(worst_step < 0.002, "distance along the track is in metres (off by %.4f at most)" % worst_step)
+	_check(worst_found < 0.05, "the nearest point of the track is found from either side (off by %.3f m at most)" % worst_found)
+	_check(is_zero_approx(path.closest_distance(path.transform_at(0.0) * Vector3(-50.0, 0.0, 20.0)))
+		and is_equal_approx(path.closest_distance(path.transform_at(path.length) * Vector3(50.0, 0.0, 20.0)), path.length),
+		"beyond its ends the nearest point is the end of the track")
+
+
+func _describe(path: TrackPath) -> String:
+	var text := ""
+	for piece in path.pieces:
+		var bend := "L" if piece.turn > 0.0 else ("R" if piece.turn < 0.0 else "S")
+		text += "%d%s%d/%d " % [piece.feature, bend, roundi(piece.feature_along), roundi(piece.feature_side)]
+	return text
 
 
 # --- Helpers --------------------------------------------------------------------
@@ -666,9 +1267,10 @@ func _load_lobby() -> Node3D:
 	return get_tree().current_scene
 
 
-func _load_station() -> Node3D:
+func _load_leg(run_seed: int) -> Node3D:
 	var config := RunConfig.new()
 	config.member_ids = PackedInt32Array([Game.LOCAL_PLAYER_ID])
+	config.run_seed = run_seed
 	await Game.start_run(config)
 	await _frames(30)
 	return get_tree().current_scene
@@ -685,9 +1287,70 @@ func _aim(player: Player, from: Vector3, target: Vector3) -> void:
 
 
 ## Stands the player at the store counter, looking at one of the goods.
-func _face_offer(station: Node3D, player: Player, id: StringName) -> void:
-	var at: Vector3 = station.offers[id].global_position
-	await _aim(player, Vector3(at.x, 0.05, at.z + 1.7), at + Vector3(0.0, 0.5, 0.0))
+func _face_offer(station: Station, player: Player, id: StringName) -> void:
+	var offer: ShopOffer = station.offers[id]
+	await _aim(player, offer.to_global(Vector3(0.0, 0.05 - Station.COUNTER_HEIGHT, 1.7)),
+		offer.to_global(Vector3(0.0, 0.5, 0.0)))
+
+
+## Waits until `condition` holds, for at most `seconds` of game time.
+func _until(condition: Callable, seconds: float) -> bool:
+	for i in int(seconds * FPS):
+		if condition.call():
+			return true
+		await get_tree().physics_frame
+	return condition.call()
+
+
+## A dropped item of the given kind that is not one of `ignore`.
+func _find_pickup(id: StringName, ignore: Array) -> ItemPickup:
+	for pickup: ItemPickup in get_tree().get_nodes_in_group(&"item_pickups"):
+		if pickup.item_id == id and not ignore.has(pickup) and not pickup.is_queued_for_deletion():
+			return pickup
+	return null
+
+
+func _nearest_money_bag(at: Vector3) -> MoneyBag:
+	for bag: MoneyBag in get_tree().get_nodes_in_group(&"money_bags"):
+		if bag.global_position.distance_to(at) < 0.5 and not bag.is_queued_for_deletion():
+			return bag
+	return null
+
+
+## Puts the player on the railcar's driving spot, facing the front.
+func _board(leg: Node3D) -> void:
+	var car: Railcar = leg.railcar
+	var player: Player = leg.player
+	player.teleport(car.to_global(Railcar.DRIVER_SPOT + Vector3(0.0, 0.02, 0.0)))
+	_face_along(player, car, 1.0)
+	await _frames(6)
+
+
+## Turns the player to look along the railcar: 1 toward its front, -1 its back.
+func _face_along(player: Player, car: Railcar, way: float) -> void:
+	player.yaw = car.global_rotation.y - way * PI / 2.0
+	player.pitch = 0.0
+
+
+## Turns the player's view to something from where they stand.
+func _look(player: Player, target: Node3D, lift := 0.0) -> void:
+	var direction := (target.global_position + Vector3(0.0, lift, 0.0)
+		- player.eye_transform().origin).normalized()
+	player.yaw = atan2(-direction.x, -direction.z)
+	player.pitch = asin(direction.y)
+	await _frames(3)
+
+
+## Looks at something and presses the interact key.
+func _use(player: Player, target: Node3D, lift := 0.0) -> void:
+	await _look(player, target, lift)
+	_press_key(KEY_E)
+	await _frames(3)
+
+
+## The player's position measured on the railcar: +X front, +Z right.
+func _on_car(car: Railcar, player: Player) -> Vector3:
+	return car.to_local(player.global_position)
 
 
 func _scroll(button: MouseButton) -> void:

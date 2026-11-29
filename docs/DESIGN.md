@@ -32,8 +32,9 @@ full run takes about 50-70 minutes.
 - **Shovel:** a weak weapon that also digs up buried caches and clears rubble
   from the track.
 - **Shop:** goods sit on shelves with price tags; look at one and press E to buy.
-- **First choice:** the railcar starts with fuel for about two thirds of the way
-  to Station 2, so you must buy coal and choose what else to afford.
+- **First choice:** the railcar starts 65% full, which runs out about 400 m
+  short of Station 2, so you must buy coal or find fuel on the way, and choose
+  what else to afford.
 
 | Item | Price | Effect |
 | --- | --- | --- |
@@ -130,3 +131,22 @@ down, the run ends and you return to the lobby.
 - **Hotbar:** four slots. Coal, bandages and dynamite stack to four in a slot,
   medkits to two; tools and weapons take a slot each.
 - **Sword:** on sale from Station 1, but at $60 it has to be earned first.
+- **Driving:** two levers. The throttle is go or stop, and stop also brakes.
+  The reverser picks forward or reverse and only moves while the railcar
+  stands still. The throttle stays where it is set, so a lone player can leave
+  the controls to feed the firebox. Top speed is 12 m/s forward, 6 in reverse.
+- **Fuel use:** burned per metre under power, a full tank per 4 km. With an
+  empty tank the railcar rolls to a stop and sets off again once it is fed.
+- **Track layout:** a leg is 16 pieces of 200 m: a station, 14 zone pieces and
+  the next station, 3 km apart. Pieces are straight or 24-degree curves, and
+  the track never points more than 48 degrees from its starting direction, so
+  it cannot cross itself. The run's seed decides the layout.
+- **Zone 1 contents:** every Dry Flats leg has 2 rubble piles on the track, 2
+  barns with 2 planks each (10% fuel per plank), a wrecked cart with one coal,
+  3 buried caches worth $10 to $25 and a water tower.
+- **Shovel work:** rubble takes 3 digs and a cache 2, with the shovel in hand.
+  The railcar cannot pass rubble; running into it only stops it.
+- **Edge of the world:** the fog thickens from 100 m off the track and holds
+  everyone back at 150 m.
+- **Being in the way:** the railcar pushes anyone standing on the track ahead
+  of it. Stepping off a moving railcar keeps its speed for a moment.

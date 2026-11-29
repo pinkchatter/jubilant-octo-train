@@ -12,12 +12,14 @@ var _toast: Label
 var _location: Label
 var _stamina: ProgressBar
 var _money: Label
+var _drive: Label
 var _hotbar: HBoxContainer
 var _slots: Array[PanelContainer] = []
 var _slot_labels: Array[Label] = []
 var _slot_style := UiKit.panel_style(Color(0.06, 0.06, 0.08, 0.72), 8, 8)
 var _selected_style := UiKit.panel_style(Color(0.16, 0.13, 0.1, 0.9), 8, 8)
 var _state: PlayerState
+var _player: Player
 var _toast_left := 0.0
 var _stamina_full_for := STAMINA_HIDE_DELAY
 
@@ -110,10 +112,28 @@ func _ready() -> void:
 		_slots.append(slot)
 		_slot_labels.append(title)
 
+	# Destination, speed and fuel, shown while riding the railcar.
+	_drive = UiKit.label("", 18)
+	_drive.add_theme_constant_override(&"outline_size", 5)
+	_drive.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	_drive.vertical_alignment = VERTICAL_ALIGNMENT_BOTTOM
+	_drive.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_drive.anchor_left = 1.0
+	_drive.anchor_right = 1.0
+	_drive.anchor_top = 1.0
+	_drive.anchor_bottom = 1.0
+	_drive.offset_left = -330.0
+	_drive.offset_right = -24.0
+	_drive.offset_top = -130.0
+	_drive.offset_bottom = -28.0
+	_drive.visible = false
+	_root.add_child(_drive)
+
 	Game.notice_posted.connect(show_toast)
 
 
 func bind(player: Player) -> void:
+	_player = player
 	player.stamina_changed.connect(_on_stamina_changed)
 	player.focus_changed.connect(_on_focus_changed)
 
@@ -135,6 +155,14 @@ func money_text() -> String:
 
 func slot_text(index: int) -> String:
 	return _slot_labels[index].text
+
+
+func drive_text() -> String:
+	return _drive.text if _drive.visible else ""
+
+
+func location_text() -> String:
+	return _location.text
 
 
 func set_location(text: String) -> void:
@@ -167,6 +195,14 @@ func _process(delta: float) -> void:
 		_stamina_full_for = 0.0
 	var target_alpha := 0.0 if _stamina_full_for >= STAMINA_HIDE_DELAY else 1.0
 	_stamina.modulate.a = move_toward(_stamina.modulate.a, target_alpha, delta * 4.0)
+
+	var car: Railcar = null
+	if _player != null and Game.run != null:
+		car = _player.carrier as Railcar
+	_drive.visible = car != null
+	if car != null:
+		_drive.text = "%s\n%s\nFuel %d%%" % [
+			car.destination_text(), car.speed_text(), roundi(Game.run.fuel * 100.0)]
 
 
 func _on_stamina_changed(value: float) -> void:

@@ -5,7 +5,7 @@ signal notice_posted(text: String)
 signal scene_changed(path: String)
 
 const LOBBY_SCENE := "res://lobby/lobby.tscn"
-const STATION_SCENE := "res://station/station_one.tscn"
+const RUN_SCENE := "res://run/leg.tscn"
 const LOCAL_PLAYER_ID := 1
 const FADE_TIME := 0.35
 
@@ -48,7 +48,7 @@ func start_run(config: RunConfig) -> void:
 	if _changing_scene:
 		return
 	run = RunState.new(config)
-	await _change_scene(STATION_SCENE)
+	await _change_scene(RUN_SCENE)
 
 
 ## The current run, or a fresh solo run when a level is opened on its own.

@@ -18,5 +18,7 @@ var damage := 0.0
 var heal := 0.0
 ## Share of the railcar's tank that one unit refills.
 var fuel_value := 0.0
+## True for tools that can dig, like the shovel.
+var digs := false
 ## Greybox model: boxes as [size, offset, colour, emission], standing on its base.
 var parts: Array = []

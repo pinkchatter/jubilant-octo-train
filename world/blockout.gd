@@ -147,6 +147,33 @@ static func stairs(parent: Node3D, at: Vector3, width: float, steps: int, rise: 
 	return root
 
 
+## One mesh out of several boxes, each given as [size, centre].
+static func merged_boxes(parts: Array) -> ArrayMesh:
+	var surface := SurfaceTool.new()
+	surface.begin(Mesh.PRIMITIVE_TRIANGLES)
+	for part: Array in parts:
+		var box := BoxMesh.new()
+		box.size = part[0]
+		surface.append_from(box, 0, Transform3D(Basis.IDENTITY, part[1]))
+	return surface.commit()
+
+
+## Many copies of one mesh drawn as a single batch. Visual only.
+static func multimesh(parent: Node3D, mesh: Mesh, color: Color,
+		transforms: Array[Transform3D]) -> MultiMeshInstance3D:
+	var batch := MultiMesh.new()
+	batch.transform_format = MultiMesh.TRANSFORM_3D
+	batch.mesh = mesh
+	batch.instance_count = transforms.size()
+	for i in transforms.size():
+		batch.set_instance_transform(i, transforms[i])
+	var instance := MultiMeshInstance3D.new()
+	instance.multimesh = batch
+	instance.material_override = material(color)
+	parent.add_child(instance)
+	return instance
+
+
 static func _mesh_instance(mesh: Mesh, color: Color, emission: float) -> MeshInstance3D:
 	var visual := MeshInstance3D.new()
 	visual.mesh = mesh

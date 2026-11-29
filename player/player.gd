@@ -40,6 +40,8 @@ const HAND_SCALE := 0.16
 
 ## Wallet and inventory for the run; null in the lobby. Set before entering the tree.
 var state: PlayerState
+## The vehicle the player is riding, if any. Set by the vehicle.
+var carrier: Node3D
 var yaw := 0.0
 var pitch := 0.0
 var stamina := MAX_STAMINA
@@ -67,6 +69,7 @@ var _held_id := &""
 
 func _ready() -> void:
 	add_to_group(&"players")
+	add_to_group(&"carriables")
 	yaw = rotation.y
 	rotation = Vector3.ZERO
 	_spawn_position = global_position
@@ -161,18 +164,29 @@ func held_item() -> StringName:
 	return state.inventory.selected_id() if state != null else &""
 
 
-## Puts one of the selected item on the ground in front of the player.
+## Puts one of the selected item down in front of the player. On a vehicle
+## the item stays with the vehicle.
 func drop_selected() -> ItemPickup:
 	if state == null:
 		return null
 	var id := state.inventory.selected_id()
 	if id == &"" or not state.inventory.remove_at(state.inventory.selected):
 		return null
+	var ground := _find_drop_ground()
+	var holder: Node = ground.get("collider")
+	while holder != null and not holder.is_in_group(&"carriers"):
+		holder = holder.get_parent()
 	var pickup := ItemPickup.create(id)
-	get_parent().add_child(pickup)
-	pickup.global_position = _drop_point()
-	pickup.rotation.y = yaw
+	(holder if holder != null else get_parent()).add_child(pickup)
+	pickup.global_position = ground.position
+	pickup.global_rotation = Vector3(0.0, yaw, 0.0)
 	return pickup
+
+
+## Moved along by the vehicle the player stands on, or is pushed by.
+func carry_to(to: Vector3, turn: float) -> void:
+	global_position = to
+	yaw = wrapf(yaw + turn, -PI, PI)
 
 
 func teleport(to: Vector3) -> void:
@@ -252,7 +266,9 @@ func _handle_item_input(event: InputEvent) -> void:
 				inventory.select(i)
 
 
-func _drop_point() -> Vector3:
+## The spot in front of the player where a dropped item lands, as a dictionary
+## with its `position` and, when something is underfoot, the `collider`.
+func _find_drop_ground() -> Dictionary:
 	var space := get_world_3d().direct_space_state
 	var eye := _head.global_position
 	var reach := eye + Basis(Vector3.UP, yaw) * Vector3(0.0, 0.0, -DROP_DISTANCE)
@@ -262,7 +278,9 @@ func _drop_point() -> Vector3:
 		reach = eye.lerp(hit.position, 0.7)
 	hit = space.intersect_ray(PhysicsRayQueryParameters3D.create(
 		reach, reach + Vector3.DOWN * 6.0, WORLD_MASK))
-	return hit.position if not hit.is_empty() else Vector3(reach.x, global_position.y, reach.z)
+	if hit.is_empty():
+		return {"position": Vector3(reach.x, global_position.y, reach.z)}
+	return hit
 
 
 func _refresh_held_item() -> void:

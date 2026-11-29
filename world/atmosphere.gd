@@ -2,14 +2,18 @@ class_name Atmosphere
 extends RefCounted
 ## Sky, fog and sun presets shared by the levels.
 
+const FOG := Color(0.5, 0.38, 0.38)
+
 
 ## Foggy dusk: warm low sun, cold sky, haze that hides the level edges.
 static func dusk(parent: Node3D) -> WorldEnvironment:
 	var sky_material := ProceduralSkyMaterial.new()
 	sky_material.sky_top_color = Color(0.1, 0.11, 0.22)
 	sky_material.sky_horizon_color = Color(0.86, 0.47, 0.27)
-	sky_material.ground_horizon_color = Color(0.5, 0.31, 0.24)
-	sky_material.ground_bottom_color = Color(0.06, 0.06, 0.08)
+	# Below the horizon the sky takes the colour of the fog, so ground that
+	# fades into the distance has no visible edge.
+	sky_material.ground_horizon_color = FOG
+	sky_material.ground_bottom_color = FOG
 	sky_material.sun_angle_max = 25.0
 
 	var sky := Sky.new()
@@ -23,7 +27,7 @@ static func dusk(parent: Node3D) -> WorldEnvironment:
 	environment.ambient_light_energy = 0.55
 	environment.tonemap_mode = Environment.TONE_MAPPER_FILMIC
 	environment.fog_enabled = true
-	environment.fog_light_color = Color(0.5, 0.38, 0.38)
+	environment.fog_light_color = FOG
 	environment.fog_density = 0.011
 	environment.fog_sky_affect = 0.35
 	environment.glow_enabled = true

@@ -46,7 +46,7 @@ static func stock_for_station(station: int) -> Array[ItemDef]:
 static func _ensure() -> void:
 	if not _defs.is_empty():
 		return
-	_add(&"stone_shovel", "Stone shovel", ItemDef.Kind.TOOL, 0, {damage = 15.0}, [
+	_add(&"stone_shovel", "Stone shovel", ItemDef.Kind.TOOL, 0, {damage = 15.0, digs = true}, [
 		[Vector3(0.05, 1.0, 0.05), Vector3(0.0, 0.5, 0.0), WOOD],
 		[Vector3(0.24, 0.3, 0.05), Vector3(0.0, 1.13, 0.0), STONE],
 	])
@@ -54,6 +54,9 @@ static func _ensure() -> void:
 		[Vector3(0.2, 0.16, 0.2), Vector3(-0.06, 0.08, 0.02), COAL],
 		[Vector3(0.16, 0.14, 0.16), Vector3(0.11, 0.07, -0.05), COAL.lightened(0.08)],
 		[Vector3(0.14, 0.12, 0.14), Vector3(0.02, 0.22, 0.0), COAL.lightened(0.04)],
+	])
+	_add(&"plank", "Plank", ItemDef.Kind.FUEL, 0, {max_stack = 4, fuel_value = 0.1}, [
+		[Vector3(0.18, 1.3, 0.04), Vector3(0.0, 0.65, 0.0), WOOD.lightened(0.15)],
 	])
 	_add(&"bandage", "Bandage", ItemDef.Kind.CONSUMABLE, 10, {max_stack = 4, heal = 40.0}, [
 		[Vector3(0.22, 0.16, 0.16), Vector3(0.0, 0.08, 0.0), CLOTH],
