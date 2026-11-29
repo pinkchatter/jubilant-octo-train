@@ -84,6 +84,22 @@ func remove_at(index: int, count := 1) -> bool:
 	return true
 
 
+## Removes up to `count` items of a kind from whichever slots hold them.
+## Returns how many were removed.
+func remove(id: StringName, count: int) -> int:
+	var left := count
+	for i in SIZE:
+		if left > 0 and _counts[i] > 0 and _ids[i] == id:
+			var take := mini(_counts[i], left)
+			_counts[i] -= take
+			if _counts[i] == 0:
+				_ids[i] = &""
+			left -= take
+	if left != count:
+		changed.emit()
+	return count - left
+
+
 ## Slot holding an item of the given kind, preferring the selected slot; -1 if none.
 func find_kind(kind: ItemDef.Kind) -> int:
 	for i in _selected_first():
