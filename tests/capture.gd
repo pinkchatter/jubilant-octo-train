@@ -76,10 +76,53 @@ func _ready() -> void:
 			break
 		await get_tree().physics_frame
 	await _frames(20)
-	await _shot("11_station")
+	var station := get_tree().current_scene
+	player = station.player
+	await _shot("11_station_arrival")
+
+	var bag_at: Vector3 = station.money_bags[0].global_position
+	await _aim(player, Vector3(bag_at.x - 0.5, 0.05, bag_at.z + 1.7), bag_at + Vector3(0.0, 0.25, 0.0))
+	await _shot("12_money_bag")
+	_press_key(KEY_E)
+	await _frames(4 * FPS)
+
+	_place(player, Vector3(0.0, 0.05, -5.0), 0.0, 0.0)
+	await _shot("13_store")
+
+	await _face_offer(station, player, &"coal")
+	await _shot("14_buy_prompt")
+	_press_key(KEY_E)
+	await _frames(5)
+	_press_key(KEY_E)
+	await _frames(5)
+	await _face_offer(station, player, &"bandage")
+	_press_key(KEY_E)
+	await _frames(5)
+	await _face_offer(station, player, &"sword")
+	_press_key(KEY_E)
+	await _shot("15_not_enough_money")
+	await _frames(4 * FPS)
+
+	_press_key(KEY_2)
+	var firebox_at: Vector3 = station.railcar.firebox.global_position
+	await _aim(player, Vector3(firebox_at.x + 0.5, 0.05, firebox_at.z - 2.2), firebox_at + Vector3(0.0, 0.3, 0.0))
+	await _shot("16_firebox")
+	_press_key(KEY_E)
+	await _shot("17_fuel_loaded")
+	await _frames(4 * FPS)
+
+	_place(player, Vector3(-3.0, 0.05, 5.0), 0.0, -0.75)
+	await _frames(5)
+	_press_key(KEY_G)
+	await _shot("18_dropped_item")
+
+	# Nose against the store wall: the held item must not poke through it.
+	_press_key(KEY_1)
+	_place(player, Vector3(-6.36, 0.05, -10.0), -PI / 2.0 + 0.6, 0.0)
+	await _shot("19_item_at_wall")
 
 	_press_key(KEY_ESCAPE)
-	await _shot("12_pause_menu")
+	await _shot("20_pause_menu")
 
 	get_tree().quit()
 
@@ -88,6 +131,21 @@ func _place(player: Player, at: Vector3, yaw: float, pitch: float) -> void:
 	player.teleport(at)
 	player.yaw = yaw
 	player.pitch = pitch
+
+
+## Stands the player at `from`, looking at `target`.
+func _aim(player: Player, from: Vector3, target: Vector3) -> void:
+	player.teleport(from)
+	await _frames(8)
+	var direction := (target - player.eye_transform().origin).normalized()
+	player.yaw = atan2(-direction.x, -direction.z)
+	player.pitch = asin(direction.y)
+	await _frames(3)
+
+
+func _face_offer(station: Node3D, player: Player, id: StringName) -> void:
+	var at: Vector3 = station.offers[id].global_position
+	await _aim(player, Vector3(at.x, 0.05, at.z + 1.9), at + Vector3(0.0, 0.5, 0.0))
 
 
 func _frames(count: int) -> void:

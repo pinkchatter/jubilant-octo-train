@@ -11,6 +11,13 @@ var _prompt: Label
 var _toast: Label
 var _location: Label
 var _stamina: ProgressBar
+var _money: Label
+var _hotbar: HBoxContainer
+var _slots: Array[PanelContainer] = []
+var _slot_labels: Array[Label] = []
+var _slot_style := UiKit.panel_style(Color(0.06, 0.06, 0.08, 0.72), 8, 8)
+var _selected_style := UiKit.panel_style(Color(0.16, 0.13, 0.1, 0.9), 8, 8)
+var _state: PlayerState
 var _toast_left := 0.0
 var _stamina_full_for := STAMINA_HIDE_DELAY
 
@@ -62,12 +69,72 @@ func _ready() -> void:
 	_stamina.modulate.a = 0.0
 	_root.add_child(_stamina)
 
+	_money = UiKit.label("", 28, UiKit.ACCENT)
+	_money.add_theme_constant_override(&"outline_size", 6)
+	_money.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	_money.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_money.anchor_left = 1.0
+	_money.anchor_right = 1.0
+	_money.offset_left = -260.0
+	_money.offset_right = -24.0
+	_money.offset_top = 12.0
+	_money.offset_bottom = 50.0
+	_money.visible = false
+	_root.add_child(_money)
+
+	_selected_style.border_color = UiKit.ACCENT
+	_selected_style.set_border_width_all(2)
+	_hotbar = HBoxContainer.new()
+	_hotbar.alignment = BoxContainer.ALIGNMENT_CENTER
+	_hotbar.add_theme_constant_override(&"separation", 8)
+	_hotbar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_hotbar.anchor_right = 1.0
+	_hotbar.anchor_top = 1.0
+	_hotbar.anchor_bottom = 1.0
+	_hotbar.offset_top = -92.0
+	_hotbar.offset_bottom = -24.0
+	_hotbar.visible = false
+	_root.add_child(_hotbar)
+	for i in Inventory.SIZE:
+		var slot := PanelContainer.new()
+		slot.custom_minimum_size = Vector2(128.0, 68.0)
+		slot.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		var column := VBoxContainer.new()
+		column.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		slot.add_child(column)
+		column.add_child(UiKit.label(str(i + 1), 13, UiKit.MUTED))
+		var title := UiKit.label("", 16)
+		title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		column.add_child(title)
+		_hotbar.add_child(slot)
+		_slots.append(slot)
+		_slot_labels.append(title)
+
 	Game.notice_posted.connect(show_toast)
 
 
 func bind(player: Player) -> void:
 	player.stamina_changed.connect(_on_stamina_changed)
 	player.focus_changed.connect(_on_focus_changed)
+
+
+## Shows the wallet and hotbar of a player who is in a run.
+func bind_state(state: PlayerState) -> void:
+	_state = state
+	_money.visible = true
+	_hotbar.visible = true
+	state.money_changed.connect(_on_money_changed)
+	state.inventory.changed.connect(_refresh_hotbar)
+	_on_money_changed(state.money)
+	_refresh_hotbar()
+
+
+func money_text() -> String:
+	return _money.text
+
+
+func slot_text(index: int) -> String:
+	return _slot_labels[index].text
 
 
 func set_location(text: String) -> void:
@@ -108,6 +175,22 @@ func _on_stamina_changed(value: float) -> void:
 
 func _on_focus_changed(prompt: String) -> void:
 	_prompt.text = "" if prompt.is_empty() else "[E] %s" % prompt
+
+
+func _on_money_changed(money: int) -> void:
+	_money.text = "$%d" % money
+
+
+func _refresh_hotbar() -> void:
+	var inventory := _state.inventory
+	for i in Inventory.SIZE:
+		var count := inventory.count_at(i)
+		var text := ItemDb.title(inventory.id_at(i))
+		if count > 1:
+			text += " x%d" % count
+		_slot_labels[i].text = text
+		_slots[i].add_theme_stylebox_override(&"panel",
+			_selected_style if i == inventory.selected else _slot_style)
 
 
 func _wide_label(anchor_y: float, offset_y: float, size: int, color: Color) -> Label:

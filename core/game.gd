@@ -10,7 +10,7 @@ const LOCAL_PLAYER_ID := 1
 const FADE_TIME := 0.35
 
 ## The run in progress, or null while in the lobby.
-var run: RunConfig = null
+var run: RunState = null
 var pause_on_focus_loss := true
 
 var _cursor_holders := {}
@@ -47,8 +47,17 @@ func is_changing_scene() -> bool:
 func start_run(config: RunConfig) -> void:
 	if _changing_scene:
 		return
-	run = config
+	run = RunState.new(config)
 	await _change_scene(STATION_SCENE)
+
+
+## The current run, or a fresh solo run when a level is opened on its own.
+func ensure_run() -> RunState:
+	if run == null:
+		var config := RunConfig.new()
+		config.member_ids = PackedInt32Array([LOCAL_PLAYER_ID])
+		run = RunState.new(config)
+	return run
 
 
 func return_to_lobby() -> void:

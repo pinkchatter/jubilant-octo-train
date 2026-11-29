@@ -10,12 +10,19 @@ const KEY_BINDINGS := {
 	&"jump": [KEY_SPACE],
 	&"sprint": [KEY_SHIFT],
 	&"interact": [KEY_E],
+	&"drop": [KEY_G],
+	&"slot_1": [KEY_1],
+	&"slot_2": [KEY_2],
+	&"slot_3": [KEY_3],
+	&"slot_4": [KEY_4],
 	&"pause": [KEY_ESCAPE],
 	&"toggle_fullscreen": [KEY_F11],
 }
 
 const MOUSE_BINDINGS := {
 	&"look_hold": [MOUSE_BUTTON_RIGHT],
+	&"slot_next": [MOUSE_BUTTON_WHEEL_DOWN],
+	&"slot_prev": [MOUSE_BUTTON_WHEEL_UP],
 }
 
 

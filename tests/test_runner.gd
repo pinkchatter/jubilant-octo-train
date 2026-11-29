@@ -22,9 +22,12 @@ func _ready() -> void:
 	get_tree().current_scene = null
 
 	await _test_portal_rules()
+	_test_inventory_rules()
+	_test_store_rules()
 	await _test_movement()
 	await _test_world()
 	await _test_portal_flow()
+	await _test_station()
 	await _test_pause()
 
 	print("\n%d checks, %d failed" % [_checks, _failures.size()])
@@ -314,7 +317,7 @@ func _test_portal_flow() -> void:
 	_check(not Game.is_in_run(), "the run does not start before the countdown ends")
 	await _wait_for_scene(Game.STATION_SCENE)
 	_check(_current_path() == Game.STATION_SCENE, "the countdown ends at Station 1")
-	_check(Game.is_in_run() and Game.run.party_size == 1 and Array(Game.run.member_ids) == [1],
+	_check(Game.is_in_run() and Game.run.config.party_size == 1 and Array(Game.run.config.member_ids) == [1],
 		"the run knows its party")
 
 	var station := get_tree().current_scene
@@ -325,14 +328,180 @@ func _test_portal_flow() -> void:
 	await _hold([&"move_forward"], 0.5)
 	_check(before.z - player.global_position.z > 1.8, "the player can walk at the station")
 
-	player.teleport(Vector3(0.0, 0.05, -5.0))
+	_press_key(KEY_ESCAPE)
+	await _frames(3)
+	var to_lobby: Button = Game._pause_menu._to_lobby
+	_check(Game.is_paused() and to_lobby.is_visible_in_tree(), "the pause menu offers a way back to the lobby")
+	to_lobby.pressed.emit()
+	await _wait_for_scene(Game.LOBBY_SCENE)
+	_check(_current_path() == Game.LOBBY_SCENE and not Game.is_in_run() and not Game.is_paused(),
+		"it returns to the lobby and ends the run")
+
+
+# --- Station 1: money bag, store, hotbar, dropping, fuel -----------------------
+
+func _test_station() -> void:
+	print("station")
+	var station := await _load_station()
+	var player: Player = station.player
+	var state := player.state
+	var hud := player.hud
+	var inventory := state.inventory
+	_check(state != null and state == Game.run.player_state(player.player_id), "the player carries the run's state")
+	_check(state.money == 0 and player.held_item() == &"stone_shovel",
+		"the run starts with a stone shovel in hand and no money")
+	_check(hud.money_text() == "$0" and hud.slot_text(0) == "Stone shovel" and hud.slot_text(1) == "",
+		"the HUD shows the wallet and the hotbar")
+	_check(player._hand.get_child_count() == 1, "the held item is shown in the hand")
+
+	var railcar: Railcar = station.railcar
+	var firebox_at := railcar.firebox.global_position
+	var firebox_spot := Vector3(firebox_at.x, 0.05, firebox_at.z - 1.9)
+	await _aim(player, firebox_spot, firebox_at)
+	_check(railcar.gauge_text() == "FUEL 65%", "the railcar's gauge shows 65% fuel")
+	_check(player.focus_prompt == "Firebox - needs coal from the store", "the firebox asks for coal")
+	_notices.clear()
+	_press_key(KEY_E)
+	await _frames(3)
+	_check(_notices == ["You have no coal - buy some at the store"] and is_equal_approx(Game.run.fuel, 0.65),
+		"an empty-handed player cannot add fuel")
+
+	_check(station.money_bags.size() == 1 and station.money_bags[0].amount == 50, "one $50 money bag waits at the station")
+	var bag: MoneyBag = station.money_bags[0]
+	var bag_at := bag.global_position
+	await _aim(player, Vector3(bag_at.x, 0.05, bag_at.z + 1.6), bag_at + Vector3(0.0, 0.25, 0.0))
+	_check(player.focus_prompt == "Pick up money bag ($50)", "looking at the bag offers to pick it up")
+	_notices.clear()
+	_press_key(KEY_E)
+	await _frames(3)
+	_check(state.money == 50 and hud.money_text() == "$50" and _notices == ["+$50"], "picking it up pays $50")
+	_check(not is_instance_valid(bag) and player.focus_prompt == "", "the bag is gone")
+
+	_check(station.offers.keys() == [&"coal", &"bandage", &"torch", &"rope", &"hatchet", &"sword"],
+		"the store sells coal, bandages, torches, rope, hatchets and swords")
+	await _face_offer(station, player, &"coal")
+	_check(player.focus_prompt == "Buy Coal - $15", "looking at the coal shows its price")
+	_notices.clear()
+	_press_key(KEY_E)
+	await _frames(3)
+	_check(state.money == 35 and inventory.count_of(&"coal") == 1 and _notices == ["Bought Coal for $15"],
+		"pressing E buys it")
+	_check(hud.money_text() == "$35" and hud.slot_text(1) == "Coal", "the HUD follows the purchase")
+	_press_key(KEY_E)
+	await _frames(3)
+	_check(state.money == 20 and hud.slot_text(1) == "Coal x2", "a second coal stacks in the same slot")
+
+	await _face_offer(station, player, &"sword")
+	_check(player.focus_prompt == "Buy Sword - $60", "the sword is on display for $60")
+	_notices.clear()
+	_press_key(KEY_E)
+	await _frames(3)
+	_check(state.money == 20 and inventory.count_of(&"sword") == 0
+		and _notices == ["Not enough money - Sword costs $60"], "it cannot be bought with $20")
+
+	await _face_offer(station, player, &"bandage")
+	_press_key(KEY_E)
+	await _frames(3)
+	await _face_offer(station, player, &"torch")
+	_press_key(KEY_E)
+	await _frames(3)
+	_check(state.money == 0 and hud.slot_text(2) == "Bandage" and hud.slot_text(3) == "Torch",
+		"a bandage and a torch use up the rest of the money")
+	state.add_money(100)
+	await _face_offer(station, player, &"rope")
+	_notices.clear()
+	_press_key(KEY_E)
+	await _frames(3)
+	_check(state.money == 100 and hud.money_text() == "$100" and _notices == ["No free slot - drop something with G"],
+		"a full hotbar cannot take another kind of item")
+
+	_press_key(KEY_2)
+	await _frames(3)
+	_check(inventory.selected == 1 and player.held_item() == &"coal", "key 2 selects the second slot")
+	_scroll(MOUSE_BUTTON_WHEEL_DOWN)
+	await _frames(3)
+	_check(inventory.selected == 2 and player.held_item() == &"bandage", "the mouse wheel selects the next slot")
+	_scroll(MOUSE_BUTTON_WHEEL_UP)
+	_scroll(MOUSE_BUTTON_WHEEL_UP)
+	await _frames(3)
+	_check(inventory.selected == 0 and player.held_item() == &"stone_shovel", "and scrolls back")
+
+	var open_ground := Vector3(-3.0, 0.05, 5.0)
+	player.teleport(open_ground)
 	player.yaw = 0.0
 	player.pitch = 0.0
-	await _frames(5)
-	_check(player.focus_prompt == "Return to lobby", "the station door offers a way back")
+	_press_key(KEY_2)
+	await _frames(8)
+	_press_key(KEY_G)
+	await _frames(3)
+	var pickups := get_tree().get_nodes_in_group(&"item_pickups")
+	_check(pickups.size() == 1 and inventory.count_of(&"coal") == 1 and hud.slot_text(1) == "Coal",
+		"G drops one of the held item")
+	var dropped: ItemPickup = pickups[0]
+	_check(dropped.item_id == &"coal" and dropped.global_position.distance_to(Vector3(-3.0, 0.0, 3.8)) < 0.1,
+		"it lands on the ground in front of the player")
+	await _hold([&"move_forward"], 0.8)
+	_check(player.global_position.z < 2.4, "a dropped item does not block the way")
+	await _aim(player, open_ground, dropped.global_position + Vector3(0.0, 0.1, 0.0))
+	_check(player.focus_prompt == "Pick up Coal", "looking at it offers to pick it up")
 	_press_key(KEY_E)
-	await _wait_for_scene(Game.LOBBY_SCENE)
-	_check(_current_path() == Game.LOBBY_SCENE and not Game.is_in_run(), "the door returns to the lobby")
+	await _frames(3)
+	_check(inventory.count_of(&"coal") == 2 and get_tree().get_nodes_in_group(&"item_pickups").is_empty(),
+		"picking it up puts it back in the stack")
+
+	_press_key(KEY_G)
+	_press_key(KEY_G)
+	_press_key(KEY_G)
+	await _frames(3)
+	pickups = get_tree().get_nodes_in_group(&"item_pickups")
+	_check(pickups.size() == 2 and inventory.count_of(&"coal") == 0 and player.held_item() == &"",
+		"an empty slot has nothing more to drop")
+	_check(player._hand.get_child_count() == 0, "and the hand is empty")
+	_press_key(KEY_E)
+	await _frames(3)
+	_check(inventory.count_of(&"coal") == 1 and get_tree().get_nodes_in_group(&"item_pickups").size() == 1,
+		"one of the two is picked up again")
+
+	# The store's west wall: the item must stay on the player's side of it.
+	player.teleport(Vector3(-6.6, 0.05, -10.0))
+	player.yaw = -PI / 2.0
+	_press_key(KEY_1)
+	await _frames(8)
+	var shovel := player.drop_selected()
+	_check(shovel != null and shovel.global_position.x < -6.0 and absf(shovel.global_position.y) < 0.05,
+		"an item dropped against a wall stays on this side of it")
+	await _frames(2)
+	shovel.interact(player)
+	_check(inventory.id_at(0) == &"stone_shovel", "the shovel can be taken back")
+
+	await _aim(player, firebox_spot, firebox_at)
+	_check(player.focus_prompt == "Load coal (+25% fuel)", "with coal the firebox offers to load it")
+	_notices.clear()
+	_press_key(KEY_E)
+	await _frames(3)
+	_check(is_equal_approx(Game.run.fuel, 0.9) and inventory.count_of(&"coal") == 0 and _notices == ["Fuel 90%"],
+		"loading coal burns it and adds 25% fuel")
+	_check(railcar.gauge_text() == "FUEL 90%", "the gauge follows")
+	Game.run.request_buy(player.player_id, &"coal")
+	Game.run.request_buy(player.player_id, &"coal")
+	_press_key(KEY_E)
+	await _frames(3)
+	_check(is_equal_approx(Game.run.fuel, 1.0) and railcar.gauge_text() == "FUEL 100%", "the tank tops out at 100%")
+	_check(player.focus_prompt == "Firebox - the tank is full", "the firebox says the tank is full")
+	_notices.clear()
+	_press_key(KEY_E)
+	await _frames(3)
+	_check(inventory.count_of(&"coal") == 1 and _notices == ["The tank is full"], "a full tank keeps the coal")
+
+	var lobby := await _load_lobby()
+	_check(not Game.is_in_run() and lobby.player.state == null and not lobby.player.hud._hotbar.visible,
+		"the lobby has no wallet or hotbar")
+	station = await _load_station()
+	state = station.player.state
+	_check(state.money == 0 and state.inventory.count_of(&"coal") == 0 and state.inventory.id_at(0) == &"stone_shovel"
+		and is_equal_approx(Game.run.fuel, 0.65) and station.money_bags.size() == 1,
+		"a new run starts from scratch")
+	await _load_lobby()
 
 
 func _test_pause() -> void:
@@ -355,6 +524,102 @@ func _test_pause() -> void:
 	_check(not Game.is_paused() and not Game.is_cursor_free(), "Esc resumes")
 	await _hold([&"move_forward"], 0.5)
 	_check(before.z - player.global_position.z > 1.8, "the player moves again after resuming")
+
+
+# --- Inventory and store rules, without a scene ---------------------------------
+
+func _test_inventory_rules() -> void:
+	print("inventory rules")
+	var inventory := Inventory.new()
+	var changes := [0]
+	inventory.changed.connect(func() -> void: changes[0] += 1)
+	_check(inventory.selected == 0 and inventory.selected_id() == &"" and inventory.count_of(&"coal") == 0,
+		"a new inventory is empty")
+	_check(inventory.add(&"coal") == 1 and inventory.id_at(0) == &"coal" and inventory.count_at(0) == 1,
+		"the first item goes into the first slot")
+	_check(inventory.add(&"coal", 3) == 3 and inventory.count_at(0) == 4 and inventory.count_at(1) == 0,
+		"the same item stacks in its slot")
+	_check(inventory.add(&"coal") == 1 and inventory.count_at(0) == 4 and inventory.count_at(1) == 1,
+		"a full stack overflows into the next slot")
+	_check(inventory.add(&"sword") == 1 and inventory.add(&"hatchet") == 1 and inventory.id_at(3) == &"hatchet",
+		"other items take the free slots")
+	_check(inventory.add(&"sword") == 0 and inventory.add(&"torch") == 0, "nothing fits once every slot is taken")
+	_check(inventory.room_for(&"coal", 5) == 3 and inventory.room_for(&"torch") == 0,
+		"room is counted from open stacks and free slots")
+	_check(inventory.add(&"coal", 5) == 3 and inventory.count_of(&"coal") == 8, "a partial add reports what fitted")
+	_check(inventory.add(&"no_such_item") == 0, "unknown items are refused")
+	changes[0] = 0
+	inventory.select(2)
+	_check(inventory.selected_id() == &"sword" and changes[0] == 1, "selecting a slot holds its item")
+	inventory.select_offset(1)
+	inventory.select_offset(1)
+	_check(inventory.selected == 0, "cycling forward wraps around")
+	inventory.select_offset(-1)
+	_check(inventory.selected == 3, "and backward too")
+	inventory.select(9)
+	_check(inventory.selected == 3, "slots outside the hotbar are ignored")
+	_check(not inventory.remove_at(2, 2) and inventory.id_at(2) == &"sword", "more than a slot holds cannot be removed")
+	_check(inventory.remove_at(2) and inventory.id_at(2) == &"" and inventory.count_at(2) == 0,
+		"removing the last item empties the slot")
+	_check(inventory.find_kind(ItemDef.Kind.FUEL) == 0, "fuel is found in the first stack")
+	inventory.select(1)
+	_check(inventory.find_kind(ItemDef.Kind.FUEL) == 1, "the selected stack is preferred")
+	_check(inventory.find_kind(ItemDef.Kind.CONSUMABLE) == -1, "a kind that is not carried is not found")
+
+
+func _test_store_rules() -> void:
+	print("store rules")
+	var config := RunConfig.new()
+	config.party_size = 2
+	config.member_ids = PackedInt32Array([1, 2])
+	var run := RunState.new(config)
+	var one := run.player_state(1)
+	var two := run.player_state(2)
+	_check(one != null and two != null and run.player_state(3) == null, "every party member has a state")
+	_check(one.money == 0 and one.inventory.id_at(0) == &"stone_shovel" and one.inventory.count_at(1) == 0,
+		"players start with a stone shovel and no money")
+	_check(is_equal_approx(run.fuel, 0.65), "the railcar starts with 65% fuel")
+	_check(run.request_buy(1, &"coal") == RunState.Result.NO_MONEY, "nothing can be bought without money")
+	_check(run.request_load_fuel(1) == RunState.Result.NO_FUEL_ITEM, "the firebox needs a fuel item")
+	_check(run.request_collect_money(1, 50) == RunState.Result.OK and one.money == 50 and two.money == 0,
+		"money goes to the player who picked it up")
+	_check(run.request_buy(1, &"coal") == RunState.Result.OK and one.money == 35
+		and one.inventory.count_of(&"coal") == 1, "coal costs $15")
+	_check(run.request_buy(1, &"sword") == RunState.Result.NO_MONEY and one.money == 35,
+		"the $60 sword is out of reach")
+	_check(run.request_buy(1, &"rifle") == RunState.Result.NOT_SOLD
+		and run.request_buy(1, &"stone_shovel") == RunState.Result.NOT_SOLD
+		and run.request_buy(1, &"no_such_item") == RunState.Result.NOT_SOLD,
+		"later-station, unsold and unknown items are refused")
+	_check(run.request_buy(9, &"coal") == RunState.Result.UNKNOWN_PLAYER
+		and run.request_collect_money(9, 5) == RunState.Result.UNKNOWN_PLAYER
+		and run.request_load_fuel(9) == RunState.Result.UNKNOWN_PLAYER, "strangers are refused")
+	_check(run.request_buy(1, &"bandage") == RunState.Result.OK and run.request_buy(1, &"torch") == RunState.Result.OK
+		and one.money == 15, "a bandage and a torch cost $10 each")
+	_check(run.request_buy(1, &"rope") == RunState.Result.NO_SPACE and one.money == 15,
+		"a full hotbar refuses a new kind of item and takes no money")
+	_check(run.request_buy(1, &"coal") == RunState.Result.OK and one.money == 0
+		and one.inventory.count_of(&"coal") == 2, "but an item that stacks still fits")
+	_check(run.request_load_fuel(1) == RunState.Result.OK and is_equal_approx(run.fuel, 0.9)
+		and one.inventory.count_of(&"coal") == 1, "one coal adds 25% fuel")
+	_check(run.request_load_fuel(1) == RunState.Result.OK and is_equal_approx(run.fuel, 1.0)
+		and one.inventory.count_of(&"coal") == 0, "the tank never goes above 100%")
+	one.add_money(15)
+	run.request_buy(1, &"coal")
+	_check(run.request_load_fuel(1) == RunState.Result.TANK_FULL and one.inventory.count_of(&"coal") == 1,
+		"a full tank refuses fuel and keeps the coal")
+	_check(not one.try_spend(1) and one.money == 0, "a wallet cannot go below zero")
+
+	var ids := func(stock: Array[ItemDef]) -> Array:
+		return stock.map(func(def: ItemDef) -> StringName: return def.id)
+	_check(ids.call(ItemDb.stock_for_station(1)) == [&"coal", &"bandage", &"torch", &"rope", &"hatchet", &"sword"],
+		"Station 1 stocks six goods")
+	_check(ids.call(ItemDb.stock_for_station(4)).has(&"rifle") and not ids.call(ItemDb.stock_for_station(3)).has(&"rifle"),
+		"stronger weapons arrive at later stations")
+	run.station = 2
+	two.add_money(15)
+	_check(run.request_buy(2, &"ammo") == RunState.Result.OK and two.inventory.count_of(&"ammo") == 12 and two.money == 0,
+		"ammo is sold twelve at a time")
 
 
 # --- Helpers --------------------------------------------------------------------
@@ -399,6 +664,38 @@ func _load_lobby() -> Node3D:
 	await Game.return_to_lobby()
 	await _frames(30)
 	return get_tree().current_scene
+
+
+func _load_station() -> Node3D:
+	var config := RunConfig.new()
+	config.member_ids = PackedInt32Array([Game.LOCAL_PLAYER_ID])
+	await Game.start_run(config)
+	await _frames(30)
+	return get_tree().current_scene
+
+
+## Stands the player at `from`, looking at `target`.
+func _aim(player: Player, from: Vector3, target: Vector3) -> void:
+	player.teleport(from)
+	await _frames(8)
+	var direction := (target - player.eye_transform().origin).normalized()
+	player.yaw = atan2(-direction.x, -direction.z)
+	player.pitch = asin(direction.y)
+	await _frames(3)
+
+
+## Stands the player at the store counter, looking at one of the goods.
+func _face_offer(station: Node3D, player: Player, id: StringName) -> void:
+	var at: Vector3 = station.offers[id].global_position
+	await _aim(player, Vector3(at.x, 0.05, at.z + 1.7), at + Vector3(0.0, 0.5, 0.0))
+
+
+func _scroll(button: MouseButton) -> void:
+	for pressed: bool in [true, false]:
+		var event := InputEventMouseButton.new()
+		event.button_index = button
+		event.pressed = pressed
+		Input.parse_input_event(event)
 
 
 func _wait_for_scene(path: String) -> void:

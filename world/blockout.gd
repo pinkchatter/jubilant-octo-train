@@ -42,12 +42,12 @@ static func box(parent: Node3D, size: Vector3, at: Vector3, color: Color,
 
 ## A solid box the player can look at and use.
 static func interactable_box(parent: Node3D, size: Vector3, at: Vector3, color: Color,
-		prompt: String) -> Interactable:
+		prompt: String, emission := 0.0) -> Interactable:
 	var mesh := BoxMesh.new()
 	mesh.size = size
 	var body := Interactable.new()
 	body.prompt = prompt
-	_fill_box_body(body, _mesh_instance(mesh, color, 0.0), size)
+	_fill_box_body(body, _mesh_instance(mesh, color, emission), size)
 	body.position = at
 	parent.add_child(body)
 	return body

@@ -186,40 +186,12 @@ func _build_platform() -> void:
 
 
 func _build_railway() -> void:
-	Blockout.box(self, Vector3(200.0, 0.06, 3.4), Vector3(0.0, 0.03, RAIL_Z),
-		Color(0.27, 0.25, 0.24), false)
-	for side: float in [-1.0, 1.0]:
-		Blockout.box(self, Vector3(200.0, 0.12, 0.1), Vector3(0.0, 0.2, RAIL_Z + side * 0.75),
-			IRON, false)
-
-	var sleeper := BoxMesh.new()
-	sleeper.size = Vector3(0.25, 0.1, 2.4)
-	var sleepers := MultiMesh.new()
-	sleepers.transform_format = MultiMesh.TRANSFORM_3D
-	sleepers.mesh = sleeper
-	sleepers.instance_count = 240
-	for i in sleepers.instance_count:
-		sleepers.set_instance_transform(i,
-			Transform3D(Basis.IDENTITY, Vector3((i - 120) * 0.8, 0.1, RAIL_Z)))
-	var instance := MultiMeshInstance3D.new()
-	instance.multimesh = sleepers
-	instance.material_override = Blockout.material(DARK_WOOD)
-	add_child(instance)
-
+	RailTrack.straight(self, Vector3(0.0, 0.0, RAIL_Z), 200.0)
 	# A parked railcar hints at what the portals lead to.
-	var car := Node3D.new()
+	var car := Railcar.new()
+	car.interactive = false
 	car.position = Vector3(12.5, 0.0, RAIL_Z)
 	add_child(car)
-	Blockout.box(car, Vector3(5.2, 0.3, 2.2), Vector3(0.0, 0.8, 0.0), DARK_WOOD)
-	Blockout.box(car, Vector3(1.6, 1.9, 2.0), Vector3(-1.7, 1.9, 0.0), ROOF_RED)
-	Blockout.box(car, Vector3(2.0, 0.12, 2.3), Vector3(-1.7, 2.9, 0.0), IRON, false)
-	var boiler := Blockout.cylinder(car, 0.6, 2.2, Vector3(0.7, 1.55, 0.0), IRON)
-	boiler.rotation_degrees.z = 90.0
-	Blockout.cylinder(car, 0.2, 1.0, Vector3(1.4, 2.5, 0.0), IRON)
-	for x: float in [-1.8, 1.8]:
-		for side: float in [-1.0, 1.0]:
-			var wheel := Blockout.cylinder(car, 0.42, 0.12, Vector3(x, 0.45, side * 0.78), IRON)
-			wheel.rotation_degrees.x = 90.0
 
 
 func _build_town() -> void:
@@ -244,12 +216,12 @@ func _build_town() -> void:
 			walls[rng.randi() % walls.size()], roofs[rng.randi() % roofs.size()], rng)
 
 	_build_clock_tower(Vector3(0.0, 0.0, 22.5))
-	_build_notice_board(Vector3(4.0, 0.0, 3.0), -30.0)
+	Props.sign_board(self, Vector3(4.0, 0.0, 3.0), -30.0, Vector2(3.2, 1.9), NOTICE_TEXT, 30)
 	for at: Vector3 in [
 		Vector3(-11.0, 0.0, -8.0), Vector3(11.0, 0.0, -8.0), Vector3(-13.5, 0.0, 8.5),
 		Vector3(13.5, 0.0, 8.5), Vector3(-5.0, 0.0, 17.0), Vector3(5.0, 0.0, 17.0),
 	]:
-		_build_lamp(at)
+		Props.lamp(self, at)
 
 
 func _build_house(at: Vector3, yaw_degrees: float, size: Vector3, wall: Color, roof: Color,
@@ -326,49 +298,10 @@ func _update_clock() -> void:
 	_hour_hand.rotation.z = TAU * (now.hour % 12 + minutes / 60.0) / 12.0
 
 
-func _build_notice_board(at: Vector3, yaw_degrees: float) -> void:
-	var board := Node3D.new()
-	board.position = at
-	board.rotation_degrees.y = yaw_degrees
-	add_child(board)
-	for side: float in [-1.0, 1.0]:
-		Blockout.box(board, Vector3(0.14, 2.7, 0.14), Vector3(side * 1.6, 1.35, 0.0), DARK_WOOD)
-	Blockout.box(board, Vector3(3.2, 1.9, 0.1), Vector3(0.0, 1.7, 0.0), DARK_WOOD.darkened(0.2))
-	Blockout.label(board, NOTICE_TEXT, Vector3(0.0, 1.7, 0.06), 30, Color(1.0, 0.9, 0.72))
-
-
-func _build_lamp(at: Vector3) -> void:
-	Blockout.box(self, Vector3(0.16, 3.6, 0.16), at + Vector3(0.0, 1.8, 0.0), IRON)
-	Blockout.box(self, Vector3(0.45, 0.45, 0.45), at + Vector3(0.0, 3.8, 0.0), LAMP_GLOW, false, 2.5)
-	Blockout.box(self, Vector3(0.7, 0.08, 0.7), at + Vector3(0.0, 4.07, 0.0), IRON, false)
-	var light := OmniLight3D.new()
-	light.position = at + Vector3(0.0, 3.7, 0.0)
-	light.omni_range = 11.0
-	light.light_energy = 1.8
-	light.light_color = Color(1.0, 0.75, 0.45)
-	add_child(light)
-
-
 func _build_bounds() -> void:
 	var depth := HALF_EXTENT - NORTH_EDGE
 	var mid_z := (HALF_EXTENT + NORTH_EDGE) / 2.0
-	_build_fence(Vector3(-HALF_EXTENT, 0.0, mid_z), depth, true)
-	_build_fence(Vector3(HALF_EXTENT, 0.0, mid_z), depth, true)
-	_build_fence(Vector3(0.0, 0.0, HALF_EXTENT), HALF_EXTENT * 2.0, false)
-	_build_fence(Vector3(0.0, 0.0, NORTH_EDGE), HALF_EXTENT * 2.0, false)
-
-
-## A fence with a tall invisible wall on top, so nobody jumps out of the lobby.
-func _build_fence(center: Vector3, length: float, along_z: bool) -> void:
-	var fence := Node3D.new()
-	fence.position = center
-	if along_z:
-		fence.rotation_degrees.y = 90.0
-	add_child(fence)
-	for height: float in [0.55, 1.05]:
-		Blockout.box(fence, Vector3(length, 0.1, 0.08), Vector3(0.0, height, 0.0), DARK_WOOD, false)
-	var posts := int(length / 2.8) + 1
-	for i in posts:
-		var x := -length / 2.0 + i * (length / (posts - 1))
-		Blockout.box(fence, Vector3(0.16, 1.3, 0.16), Vector3(x, 0.65, 0.0), DARK_WOOD, false)
-	Blockout.collider(fence, Vector3(length + 1.0, 16.0, 0.6), Vector3(0.0, 8.0, 0.0))
+	Props.fence(self, Vector3(-HALF_EXTENT, 0.0, mid_z), depth, true)
+	Props.fence(self, Vector3(HALF_EXTENT, 0.0, mid_z), depth, true)
+	Props.fence(self, Vector3(0.0, 0.0, HALF_EXTENT), HALF_EXTENT * 2.0, false)
+	Props.fence(self, Vector3(0.0, 0.0, NORTH_EDGE), HALF_EXTENT * 2.0, false)

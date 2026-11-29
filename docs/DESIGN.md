@@ -43,7 +43,7 @@ full run takes about 50-70 minutes.
 | Rope | $10 | Ties one body or crate to the railcar, reusable |
 | Hatchet | $25 | 30 damage, fast |
 | Medkit (Station 3+) | $35 | Full heal |
-| Sword (Station 3+) | $60 | 45 damage, wide swing |
+| Sword | $60 | 45 damage, wide swing |
 | Revolver (Station 2+) | $90 | 50 damage, 6 shots; ammo is $15 for 12 |
 | Dynamite (Station 4+) | $40 | Area damage, clears roadblocks |
 | Rifle (Station 4+) | $180 | 100 damage, long range |
@@ -127,3 +127,6 @@ down, the run ends and you return to the lobby.
   player id, so a server can own them when online play is added.
 - **Money:** personal wallets, $50 per player, with bags that can be dropped for
   teammates.
+- **Hotbar:** four slots. Coal, bandages and dynamite stack to four in a slot,
+  medkits to two; tools and weapons take a slot each.
+- **Sword:** on sale from Station 1, but at $60 it has to be earned first.

@@ -27,10 +27,19 @@ const LOOK_SPEED := 0.0022
 const MAX_PITCH := 1.53
 const SPRINT_FOV_KICK := 6.0
 const KILL_PLANE_Y := -25.0
+const DROP_DISTANCE := 1.2
+const WORLD_MASK := 1
+const SLOT_ACTIONS: Array[StringName] = [&"slot_1", &"slot_2", &"slot_3", &"slot_4"]
+## Where the held item sits in front of the camera. Kept inside the body's
+## radius so it does not poke through walls.
+const HAND_OFFSET := Vector3(0.19, -0.15, -0.2)
+const HAND_SCALE := 0.16
 
 @export var player_id := 1
 @export var is_local := true
 
+## Wallet and inventory for the run; null in the lobby. Set before entering the tree.
+var state: PlayerState
 var yaw := 0.0
 var pitch := 0.0
 var stamina := MAX_STAMINA
@@ -50,6 +59,8 @@ var _spawn_position := Vector3.ZERO
 var _spawn_yaw := 0.0
 var _rig: Node3D
 var _camera: Camera3D
+var _hand: Node3D
+var _held_id := &""
 
 @onready var _head: Node3D = $Head
 
@@ -67,6 +78,10 @@ func _ready() -> void:
 		hud = Hud.new()
 		add_child(hud)
 		hud.bind(self)
+		if state != null:
+			hud.bind_state(state)
+			state.inventory.changed.connect(_refresh_held_item)
+			_refresh_held_item()
 
 
 func _physics_process(delta: float) -> void:
@@ -127,6 +142,8 @@ func _unhandled_input(event: InputEvent) -> void:
 			Input.mouse_mode = Input.MOUSE_MODE_CAPTURED if event.is_pressed() else Input.MOUSE_MODE_VISIBLE
 	elif event.is_action_pressed(&"interact"):
 		interact_with_focus()
+	elif state != null and not movement_locked:
+		_handle_item_input(event)
 
 
 ## Turns the view by a screen-space delta in radians (x right, y down).
@@ -138,6 +155,24 @@ func add_look(delta: Vector2) -> void:
 func interact_with_focus() -> void:
 	if is_instance_valid(_focus) and not movement_locked:
 		_focus.interact(self)
+
+
+func held_item() -> StringName:
+	return state.inventory.selected_id() if state != null else &""
+
+
+## Puts one of the selected item on the ground in front of the player.
+func drop_selected() -> ItemPickup:
+	if state == null:
+		return null
+	var id := state.inventory.selected_id()
+	if id == &"" or not state.inventory.remove_at(state.inventory.selected):
+		return null
+	var pickup := ItemPickup.create(id)
+	get_parent().add_child(pickup)
+	pickup.global_position = _drop_point()
+	pickup.rotation.y = yaw
+	return pickup
 
 
 func teleport(to: Vector3) -> void:
@@ -195,11 +230,55 @@ func _update_focus() -> void:
 		var hit := get_world_3d().direct_space_state.intersect_ray(query)
 		if not hit.is_empty() and hit.collider.has_method(&"interact"):
 			target = hit.collider
-	if target == _focus:
-		return
 	_focus = target
-	focus_prompt = _focus.get_prompt(self) if _focus != null else ""
-	focus_changed.emit(focus_prompt)
+	# Asked every frame: prompts change with money, inventory and fuel.
+	var prompt: String = _focus.get_prompt(self) if _focus != null else ""
+	if prompt != focus_prompt:
+		focus_prompt = prompt
+		focus_changed.emit(prompt)
+
+
+func _handle_item_input(event: InputEvent) -> void:
+	var inventory := state.inventory
+	if event.is_action_pressed(&"slot_next"):
+		inventory.select_offset(1)
+	elif event.is_action_pressed(&"slot_prev"):
+		inventory.select_offset(-1)
+	elif event.is_action_pressed(&"drop"):
+		drop_selected()
+	else:
+		for i in SLOT_ACTIONS.size():
+			if event.is_action_pressed(SLOT_ACTIONS[i]):
+				inventory.select(i)
+
+
+func _drop_point() -> Vector3:
+	var space := get_world_3d().direct_space_state
+	var eye := _head.global_position
+	var reach := eye + Basis(Vector3.UP, yaw) * Vector3(0.0, 0.0, -DROP_DISTANCE)
+	var hit := space.intersect_ray(PhysicsRayQueryParameters3D.create(eye, reach, WORLD_MASK))
+	if not hit.is_empty():
+		# Stay on this side of whatever is in the way.
+		reach = eye.lerp(hit.position, 0.7)
+	hit = space.intersect_ray(PhysicsRayQueryParameters3D.create(
+		reach, reach + Vector3.DOWN * 6.0, WORLD_MASK))
+	return hit.position if not hit.is_empty() else Vector3(reach.x, global_position.y, reach.z)
+
+
+func _refresh_held_item() -> void:
+	var id := held_item()
+	if _hand == null or id == _held_id:
+		return
+	_held_id = id
+	for child in _hand.get_children():
+		child.queue_free()
+	if id == &"":
+		return
+	var model := ItemVisual.build(id)
+	for part in model.get_children():
+		if part is GeometryInstance3D:
+			part.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_hand.add_child(model)
 
 
 func _build_camera_rig() -> void:
@@ -215,6 +294,11 @@ func _build_camera_rig() -> void:
 	_camera.far = 400.0
 	_rig.add_child(_camera)
 	_camera.make_current()
+	_hand = Node3D.new()
+	_hand.position = HAND_OFFSET
+	_hand.rotation = Vector3(-0.35, 0.0, -0.15)
+	_hand.scale = Vector3.ONE * HAND_SCALE
+	_camera.add_child(_hand)
 	_sync_rig()
 
 
