@@ -11,6 +11,7 @@ const KEY_BINDINGS := {
 	&"sprint": [KEY_SHIFT],
 	&"interact": [KEY_E],
 	&"drop": [KEY_G],
+	&"reload": [KEY_R],
 	&"slot_1": [KEY_1],
 	&"slot_2": [KEY_2],
 	&"slot_3": [KEY_3],
@@ -21,6 +22,7 @@ const KEY_BINDINGS := {
 
 const MOUSE_BINDINGS := {
 	&"look_hold": [MOUSE_BUTTON_RIGHT],
+	&"attack": [MOUSE_BUTTON_LEFT],
 	&"slot_next": [MOUSE_BUTTON_WHEEL_DOWN],
 	&"slot_prev": [MOUSE_BUTTON_WHEEL_UP],
 }
