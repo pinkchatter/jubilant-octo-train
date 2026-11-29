@@ -13,6 +13,11 @@ var _location: Label
 var _stamina: ProgressBar
 var _money: Label
 var _drive: Label
+var _health: ProgressBar
+var _health_text: Label
+## One line above the hotbar: ammo, or what is being carried.
+var _status: Label
+var _hurt: ColorRect
 var _hotbar: HBoxContainer
 var _slots: Array[PanelContainer] = []
 var _slot_labels: Array[Label] = []

@@ -12,6 +12,8 @@ const FADE_TIME := 0.35
 ## The run in progress, or null while in the lobby.
 var run: RunState = null
 var pause_on_focus_loss := true
+## Levels fill their zones with enemies. Tests of other things switch this off.
+var enemies_enabled := true
 
 var _cursor_holders := {}
 var _changing_scene := false

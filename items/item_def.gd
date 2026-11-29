@@ -20,5 +20,21 @@ var heal := 0.0
 var fuel_value := 0.0
 ## True for tools that can dig, like the shovel.
 var digs := false
+## Seconds between two uses.
+var use_interval := 0.6
+## How far a swing reaches; 0 for items that cannot hit.
+var reach := 0.0
+## Half-width of a swing, in degrees.
+var arc := 35.0
+## A swing hits every enemy in its arc instead of one.
+var sweeps := false
+## Shoots bullets from its loaded rounds.
+var ranged := false
+## Damage per second of the fire it sets.
+var burn := 0.0
+## Carries a flame: gives light and keeps some enemies away.
+var lights := false
+## Ties cargo down.
+var ties := false
 ## Greybox model: boxes as [size, offset, colour, emission], standing on its base.
 var parts: Array = []
