@@ -48,8 +48,19 @@ portal owner gets a **Start now** button.
 - **Station 2** has a store that also sells revolvers ($90) and ammo ($15).
   The line ends there for now.
 
-Not in yet: enemies and combat, so apart from the shovel the items cannot be
-used. There is no sound. The way back to the lobby is in the Esc menu.
+### Step 4: combat, enemies and bounties
+
+- The Dry Flats now have husks, fog wolves and an alpha wolf. They hear the
+  railcar, chase and attack; the wolves keep away from a lit torch.
+- Left mouse uses the selected item: shovel and hatchet swings, a wide sword
+  sweep, torch fire, or a revolver shot. R reloads. Bandages restore health.
+- Husks and fog wolves drop coins. The alpha leaves a body worth $30.
+- Carry the body to the flatbed, use rope to tie it down, and deliver it to
+  the yellow bounty square at either station. The bounty office pays and
+  drops a money bag. Loose bodies slide off in fast curves.
+- Health is shown at bottom-left. If you die, Enter returns you to the lobby.
+
+The next zones and enemy types are not in yet. There is no sound.
 
 ## Controls
 
@@ -59,7 +70,10 @@ used. There is no sound. The way back to the lobby is in the Esc menu.
 | Look | Mouse |
 | Jump | Space |
 | Sprint (uses stamina) | Shift |
-| Interact: pick up, buy, dig, load fuel, pull a lever | E |
+| Interact: pick up, buy, dig, load fuel, pull a lever | E
+| Use held item: swing, shoot, heal, tie cargo | Left mouse
+| Reload the revolver | R
+| Health | Bottom-left |
 | Choose item | 1-4 or mouse wheel |
 | Drop the held item | G |
 | Menu: sensitivity, field of view, fullscreen, return to lobby, quit | Esc |
@@ -83,9 +97,9 @@ To start at Station 1 without going through the lobby, run the scene
 
 The game is covered by end-to-end checks that play it through simulated
 input: the lobby and portals, the store and hotbar, boarding and driving the
-railcar, riding through curves, rubble, caches and a whole trip from Station
-1 to Station 2. Rule checks cover the portals, the inventory, the store and
-the track generator.
+railcar, rubble, caches, combat, enemy AI, healing, reloading, carrying and
+selling bodies, death, and a whole trip from Station 1 to Station 2. Rule
+checks cover the portals, inventory, store, track generator, and enemy spawns.
 
 ```
 godot --headless --path . --import
@@ -115,7 +129,7 @@ godot --headless --path . --export-release "Linux" builds/linux/CinderLine.x86_6
 | `run/` | A leg of a run: two stations and the zone of track between them |
 | `rail/` | Track geometry, the track generator and the rails |
 | `railcar/` | The railcar: driving, fuel, carrying its riders |
-| `station/` | Stations and their stores |
+| `station/` | Stations, stores, and the bounty office |
 | `zone/` | Zone scenery and points of interest: rubble, caches, barns |
 | `ui/` | HUD (wallet, hotbar, prompts, driving readout), pause menu, shared UI styling |
 | `world/` | Greybox geometry helpers, ground, props, interactable objects, sky and fog |
@@ -126,6 +140,6 @@ godot --headless --path . --export-release "Linux" builds/linux/CinderLine.x86_6
 1. **Lobby** (done)
 2. **Station 1, shop and money** (done)
 3. **Railcar, fuel and the first stretch of track** (done)
-4. Combat, enemies, bodies and bounties
+4. **Combat, enemies, bodies and bounties** (done)
 5. Zones 2-5, bosses and the day/night cycle
 6. Online multiplayer

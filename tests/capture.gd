@@ -27,6 +27,9 @@ func _ready() -> void:
 	await _capture_lobby()
 	await _capture_station()
 	await _capture_ride()
+	await _capture_combat()
+	await _capture_bodies()
+	await _capture_death()
 	get_tree().quit()
 
 
@@ -204,13 +207,170 @@ func _capture_ride() -> void:
 
 	_press_key(KEY_ESCAPE)
 	await _shot("31_pause_menu")
+	_press_key(KEY_ESCAPE)
+	await _frames(5)
 
 
-func _start_run() -> Node3D:
+func _capture_combat() -> void:
+	var leg := await _start_run(true)
+	var player: Player = leg.player
+	var state := player.state
+	var inventory := state.inventory
+	var field := Vector3(40.0, 0.05, 30.0)
+	_place(player, field, -PI / 2.0, -0.05)
+	await _frames(10)
+
+	for at: Vector3 in [Vector3(9.0, 0.0, -1.5), Vector3(10.5, 0.0, 1.0), Vector3(12.0, 0.0, -0.4), Vector3(13.5, 0.0, 2.2)]:
+		leg.spawn_enemy(&"husk", field + at - Vector3(0.0, 0.05, 0.0))
+	await _frames(2 * FPS)
+	await _shot("32_husks_coming")
+
+	await _until(func() -> bool: return state.health < 100.0, 10.0)
+	var nearest: Enemy = _nearest_enemy(leg, player)
+	await _look_point(player, nearest.aim_point())
+	Input.action_press(&"attack")
+	await _frames(12)
+	Input.action_release(&"attack")
+	await _shot("33_fighting")
+	for enemy: Enemy in leg.enemies.duplicate():
+		if enemy.def.id == &"husk" and enemy.global_position.distance_to(player.global_position) < 20.0:
+			enemy.take_damage(100.0, player)
+	player.pitch = -0.35
+	await _shot("34_coins")
+	await _frames(4 * FPS)
+
+	inventory.add(&"torch")
+	inventory.add(&"revolver")
+	inventory.add(&"ammo", 12)
+	state.set_loaded_rounds(6)
+	state.heal(100.0)
+	_place(player, field + Vector3(0.0, 0.0, 25.0), -PI / 2.0, -0.05)
+	_press_key(KEY_2)
+	for at: Vector3 in [Vector3(12.0, 0.0, -2.0), Vector3(13.0, 0.0, 1.5), Vector3(15.0, 0.0, 0.0)]:
+		leg.spawn_enemy(&"fog_wolf", player.global_position + at - Vector3(0.0, 0.05, 0.0))
+	await _frames(int(2.5 * FPS))
+	await _look_point(player, _nearest_enemy(leg, player).aim_point())
+	await _shot("35_wolves_fear_the_torch")
+
+	_press_key(KEY_3)
+	await _frames(5)
+	await _shot("36_revolver")
+	for enemy: Enemy in leg.enemies.duplicate():
+		if enemy.def.id == &"fog_wolf" and enemy.global_position.distance_to(player.global_position) < 30.0:
+			enemy.take_damage(100.0, player)
+	await _frames(4 * FPS)
+
+
+func _capture_bodies() -> void:
+	var leg := get_tree().current_scene
+	var player: Player = leg.player
+	var car: Railcar = leg.railcar
+	var state := player.state
+	var path: TrackPath = leg.path
+
+	# The pack at the water tower, as the zone spawned it.
+	var alpha: Enemy = null
+	for enemy: Enemy in leg.enemies:
+		if enemy.def.id == &"alpha_wolf":
+			alpha = enemy
+	var toward_track := path.transform_at(path.closest_distance(alpha.global_position)).origin - alpha.global_position
+	_press_key(KEY_1)
+	await _aim(player, alpha.global_position + toward_track.normalized() * 11.0 + Vector3(0.0, 0.05, 0.0), alpha.aim_point())
+	await _shot("37_alpha_pack")
+
+	var spot := alpha.global_position
+	for enemy: Enemy in leg.enemies.duplicate():
+		if enemy.global_position.distance_to(spot) < 15.0:
+			if enemy.def.id == &"alpha_wolf":
+				enemy.take_damage(200.0, player)
+			else:
+				enemy.queue_free()
+				leg.enemies.erase(enemy)
+	state.heal(100.0)
+	await _frames(5)
+	var body: Body = get_tree().get_nodes_in_group(&"bodies")[0]
+	await _aim(player, body.global_position + toward_track.normalized() * 3.2 + Vector3(0.0, 0.05, 0.0),
+		body.global_position + Vector3(0.0, 0.3, 0.0))
+	await _shot("38_body")
+	_press_key(KEY_E)
+	await _frames(5)
+	player.pitch = -0.1
+	await _shot("39_carrying")
+
+	# Onto the flatbed, tied down with a rope.
+	car.place_at(100.0)
+	player.teleport(car.to_global(Vector3(-0.6, Railcar.DECK_TOP + 0.02, 0.0)))
+	_face_along(player, car, -1.0)
+	await _frames(8)
+	_press_key(KEY_G)
+	await _frames(5)
+	state.inventory.remove_at(1)
+	state.inventory.add(&"rope")
+	_press_key(KEY_2)
+	player.teleport(car.to_global(Vector3(0.4, Railcar.DECK_TOP + 0.02, 0.0)))
+	await _frames(8)
+	await _look(player, body, 0.25)
+	await _shot("40_body_on_flatbed")
+	Input.action_press(&"attack")
+	await _frames(4)
+	Input.action_release(&"attack")
+	await _shot("41_tied_down")
+	await _frames(4 * FPS)
+
+	# The bounty office at Station 1.
+	var square: BountySquare = leg.stations[0].bounty
+	await _aim(player, square.global_position + Vector3(4.5, 0.05, 3.5), square.global_position + Vector3(0.0, 1.0, -1.0))
+	await _shot("42_bounty_office")
+	await _look(player, body, 0.25)
+	player.teleport(car.to_global(Vector3(-0.3, Railcar.DECK_TOP + 0.02, 0.0)))
+	await _frames(8)
+	await _look(player, body, 0.25)
+	_press_key(KEY_E)
+	await _frames(5)
+	_place(player, square.global_position + Vector3(0.0, 0.05, 1.1), 0.0, -0.3)
+	await _frames(8)
+	_press_key(KEY_G)
+	await _frames(30)
+	await _shot("43_bounty_paid")
+	await _frames(4 * FPS)
+
+
+func _capture_death() -> void:
+	var leg := get_tree().current_scene
+	var player: Player = leg.player
+	var field := Vector3(40.0, 0.05, 30.0)
+	_place(player, field, -PI / 2.0, 0.0)
+	player.state.take_damage(player.state.health - 5.0)
+	leg.spawn_enemy(&"husk", field + Vector3(2.5, -0.05, 0.3))
+	leg.spawn_enemy(&"husk", field + Vector3(3.5, -0.05, -1.0))
+	await _until(func() -> bool: return not player.state.is_alive(), 8.0)
+	await _frames(50)
+	await _shot("44_run_over")
+
+
+func _nearest_enemy(leg: Node3D, player: Player) -> Enemy:
+	var nearest: Enemy = null
+	for enemy: Enemy in leg.enemies:
+		if nearest == null or (enemy.global_position.distance_to(player.global_position)
+				< nearest.global_position.distance_to(player.global_position)):
+			nearest = enemy
+	return nearest
+
+
+func _look_point(player: Player, point: Vector3) -> void:
+	var direction := (point - player.eye_transform().origin).normalized()
+	player.yaw = atan2(-direction.x, -direction.z)
+	player.pitch = asin(direction.y)
+	await _frames(2)
+
+
+func _start_run(with_enemies := false) -> Node3D:
 	var config := RunConfig.new()
 	config.member_ids = PackedInt32Array([Game.LOCAL_PLAYER_ID])
 	config.run_seed = RUN_SEED
+	Game.enemies_enabled = with_enemies
 	await Game.start_run(config)
+	Game.enemies_enabled = true
 	await _frames(30)
 	return get_tree().current_scene
 
