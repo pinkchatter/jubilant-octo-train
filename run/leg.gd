@@ -23,6 +23,7 @@ const START_NOTICE := """BEFORE YOU LEAVE
    its back, or jump on.
 4. Feed the firebox, pull the throttle.
 
+Left mouse: use item    R: reload
 1-4 / wheel: choose item    G: drop"""
 
 const END_NOTICE := """END OF THE LINE
@@ -44,6 +45,10 @@ var caches: Array[Diggable] = []
 ## Items lying about the zone.
 var loot: Array[ItemPickup] = []
 var environment: Environment
+## Enemies alive in the zone.
+var enemies: Array[Enemy] = []
+## Shown once the party is dead.
+var run_over: RunOverScreen
 
 var _stops: Array[float] = []
 var _clear_fog := 0.0
@@ -64,6 +69,8 @@ func _ready() -> void:
 	RailTrack.build(self, path)
 	_build_pieces(run)
 	_build_railcar()
+	if Game.enemies_enabled:
+		_spawn_enemies(run)
 	_spawn_player(run)
 
 
@@ -114,6 +121,7 @@ func _build_railcar() -> void:
 		railcar.add_blocker(pile, pile.get_meta(&"distance"), DryFlats.RUBBLE_CLEARANCE,
 			"Rubble blocks the track - clear it with the shovel")
 	railcar.arrived.connect(_on_railcar_arrived)
+	railcar.cargo_lost.connect(_on_cargo_lost)
 	RailTrack.buffer_stop(self, path.transform_at(railcar.min_distance + Railcar.REAR - 1.5))
 	RailTrack.buffer_stop(self, path.transform_at(railcar.max_distance + Railcar.FRONT + 1.5))
 
@@ -126,6 +134,7 @@ func _spawn_player(run: RunState) -> void:
 	player.position = start.spawn_point()
 	player.rotation.y = start.global_rotation.y
 	add_child(player)
+	player.state.died.connect(_on_player_died)
 	Game.notify("Pick up your money bag, then visit the store")
 
 
@@ -133,6 +142,58 @@ func _on_rubble_cleared(_player: Player, pile: Diggable) -> void:
 	rubble.erase(pile)
 	railcar.remove_blocker(pile)
 	Game.notify("The track is clear")
+
+
+# --- Enemies ------------------------------------------------------------------
+
+func spawn_enemy(kind: StringName, at: Vector3, facing := 0.0) -> Enemy:
+	var enemy := Enemy.create(kind)
+	enemy.position = at
+	enemy.yaw = facing
+	add_child(enemy)
+	enemy.died.connect(_on_enemy_died)
+	enemies.append(enemy)
+	return enemy
+
+
+func _spawn_enemies(run: RunState) -> void:
+	for i in path.pieces.size():
+		for spawn in DryFlats.spawn_plan(path.pieces[i], i, run.players.size()):
+			spawn_enemy(spawn.kind, spawn.at, spawn.facing)
+
+
+## Ordinary enemies leave coins; strong ones leave a body worth a bounty.
+func _on_enemy_died(enemy: Enemy, killer: Player) -> void:
+	enemies.erase(enemy)
+	if killer != null and killer.state != null:
+		killer.state.kills += 1
+	var car := enemy.carrier as Railcar
+	if enemy.def.body_value > 0:
+		var body := Body.create(enemy.def.id)
+		# One that dies on the railcar stays on its flatbed if there is room.
+		if car != null and car.load_body(body, enemy.global_position):
+			return
+		add_child(body)
+		body.global_position = Vector3(enemy.global_position.x, 0.0, enemy.global_position.z)
+		body.rotation.y = enemy.yaw
+	elif enemy.def.coins > 0:
+		var coins := CoinDrop.create(enemy.def.coins)
+		if car != null:
+			car.add_child(coins)
+			coins.global_position = enemy.global_position
+		else:
+			add_child(coins)
+			coins.global_position = Vector3(enemy.global_position.x, 0.0, enemy.global_position.z)
+
+
+func _on_cargo_lost(_body: Body) -> void:
+	Game.notify("A body slid off the flatbed - tie bodies down with rope")
+
+
+func _on_player_died() -> void:
+	# Alone, a death ends the run.
+	run_over = RunOverScreen.new()
+	add_child(run_over)
 
 
 func _on_railcar_arrived(stop_index: int) -> void:

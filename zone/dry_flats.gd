@@ -19,6 +19,12 @@ const POLE_SPACING := 50.0
 const POLE_SIDE := 5.0
 ## Half the length of track that a rubble pile keeps the railcar away from.
 const RUBBLE_CLEARANCE := 2.6
+## Scale of the spiral the members of an enemy group stand on: they end up
+## at least about this far apart.
+const GROUP_SPACING := 1.5
+const GOLDEN_ANGLE := 2.39996
+## How far behind the water tower the wolf pack lairs.
+const LAIR_DISTANCE := 6.0
 
 static var _meshes := {}
 
@@ -48,6 +54,62 @@ static func build_piece(parent: Node3D, piece: TrackPiece) -> Dictionary:
 		TrackPiece.Feature.TOWER:
 			_tower(parent, frame)
 	return {}
+
+
+## Enemies waiting on a piece, each as {kind, at, facing}. `index` is the
+## piece's place on the leg: the first stretch out of a station is always quiet.
+static func spawn_plan(piece: TrackPiece, index: int, party_size: int) -> Array[Dictionary]:
+	var plan: Array[Dictionary] = []
+	if piece.feature == TrackPiece.Feature.STATION or index <= 1:
+		return plan
+	var rng := RandomNumberGenerator.new()
+	rng.seed = hash("%d:spawns" % piece.content_seed)
+	# Bigger parties meet bigger groups.
+	var crowd := 1.0 + 0.5 * (party_size - 1)
+	var side := 1.0 if rng.randf() < 0.5 else -1.0
+	var roll := rng.randf()
+	var along := rng.randf_range(40.0, 160.0)
+	var reach := side * rng.randf_range(14.0, 40.0)
+	match piece.feature:
+		TrackPiece.Feature.RUBBLE:
+			# An ambush waits beside every rubble pile.
+			_add_group(plan, piece, rng, _pack(&"husk", rng.randi_range(3, 4) * crowd),
+				piece.feature_along, side * rng.randf_range(20.0, 26.0))
+		TrackPiece.Feature.TOWER:
+			# The alpha's pack lairs behind the water tower.
+			var pack: Array[StringName] = [&"alpha_wolf"]
+			pack.append_array(_pack(&"fog_wolf", 2 * crowd))
+			_add_group(plan, piece, rng, pack, piece.feature_along,
+				piece.feature_side + signf(piece.feature_side) * LAIR_DISTANCE)
+		_:
+			# Not on top of the piece's barn, wreck or cache.
+			if (piece.feature != TrackPiece.Feature.NONE and signf(reach) == signf(piece.feature_side)
+					and absf(along - piece.feature_along) < 14.0):
+				reach = -reach
+			if roll < 0.4:
+				_add_group(plan, piece, rng, _pack(&"husk", rng.randi_range(3, 6) * crowd), along, reach)
+			elif roll < 0.65:
+				_add_group(plan, piece, rng, _pack(&"fog_wolf", rng.randi_range(2, 3) * crowd), along, reach)
+	return plan
+
+
+static func _pack(kind: StringName, count: float) -> Array[StringName]:
+	var pack: Array[StringName] = []
+	pack.resize(roundi(count))
+	pack.fill(kind)
+	return pack
+
+
+## Adds a group of enemies gathered around a point beside the track. They
+## stand on a sunflower spiral, which keeps them evenly apart.
+static func _add_group(plan: Array[Dictionary], piece: TrackPiece, rng: RandomNumberGenerator,
+		kinds: Array[StringName], along: float, side: float) -> void:
+	var twist := rng.randf() * TAU
+	for i in kinds.size():
+		var spot := Vector2.from_angle(twist + i * GOLDEN_ANGLE) * GROUP_SPACING * sqrt(i + 0.5)
+		var at := piece.transform_at(clampf(along + spot.x, 0.0, piece.length)) \
+			.translated_local(Vector3(0.0, 0.0, side + spot.y)).origin
+		plan.append({kind = kinds[i], at = at, facing = rng.randf() * TAU})
 
 
 static func _scatter(parent: Node3D, piece: TrackPiece, rng: RandomNumberGenerator) -> void:

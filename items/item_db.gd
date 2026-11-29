@@ -46,7 +46,7 @@ static func stock_for_station(station: int) -> Array[ItemDef]:
 static func _ensure() -> void:
 	if not _defs.is_empty():
 		return
-	_add(&"stone_shovel", "Stone shovel", ItemDef.Kind.TOOL, 0, {damage = 15.0, digs = true}, [
+	_add(&"stone_shovel", "Stone shovel", ItemDef.Kind.TOOL, 0, {damage = 15.0, digs = true, reach = 2.2}, [
 		[Vector3(0.05, 1.0, 0.05), Vector3(0.0, 0.5, 0.0), WOOD],
 		[Vector3(0.24, 0.3, 0.05), Vector3(0.0, 1.13, 0.0), STONE],
 	])
@@ -63,25 +63,28 @@ static func _ensure() -> void:
 		[Vector3(0.12, 0.04, 0.01), Vector3(0.0, 0.08, 0.082), RED],
 		[Vector3(0.04, 0.12, 0.01), Vector3(0.0, 0.08, 0.082), RED],
 	])
-	_add(&"torch", "Torch", ItemDef.Kind.TOOL, 10, {damage = 10.0}, [
+	_add(&"torch", "Torch", ItemDef.Kind.TOOL, 10, {damage = 10.0, reach = 2.0, burn = 3.0, lights = true}, [
 		[Vector3(0.05, 0.55, 0.05), Vector3(0.0, 0.275, 0.0), WOOD],
 		[Vector3(0.11, 0.16, 0.11), Vector3(0.0, 0.62, 0.0), FLAME, 2.5],
 	])
-	_add(&"rope", "Rope", ItemDef.Kind.TOOL, 10, {}, [
+	_add(&"rope", "Rope", ItemDef.Kind.TOOL, 10, {ties = true}, [
 		[Vector3(0.34, 0.1, 0.34), Vector3(0.0, 0.05, 0.0), ROPE],
 		[Vector3(0.26, 0.1, 0.26), Vector3(0.0, 0.15, 0.0), ROPE.darkened(0.12)],
 		[Vector3(0.18, 0.08, 0.18), Vector3(0.0, 0.24, 0.0), ROPE],
 	])
-	_add(&"hatchet", "Hatchet", ItemDef.Kind.WEAPON, 25, {damage = 30.0}, [
+	_add(&"hatchet", "Hatchet", ItemDef.Kind.WEAPON, 25,
+		{damage = 30.0, reach = 2.0, use_interval = 0.45}, [
 		[Vector3(0.045, 0.6, 0.045), Vector3(0.0, 0.3, 0.0), WOOD],
 		[Vector3(0.2, 0.14, 0.04), Vector3(0.08, 0.52, 0.0), STEEL],
 	])
-	_add(&"sword", "Sword", ItemDef.Kind.WEAPON, 60, {damage = 45.0}, [
+	_add(&"sword", "Sword", ItemDef.Kind.WEAPON, 60,
+		{damage = 45.0, reach = 2.5, arc = 55.0, sweeps = true, use_interval = 0.7}, [
 		[Vector3(0.04, 0.18, 0.04), Vector3(0.0, 0.09, 0.0), GUNMETAL],
 		[Vector3(0.2, 0.035, 0.05), Vector3(0.0, 0.19, 0.0), BRASS],
 		[Vector3(0.06, 0.75, 0.02), Vector3(0.0, 0.58, 0.0), STEEL],
 	])
-	_add(&"revolver", "Revolver", ItemDef.Kind.WEAPON, 90, {damage = 50.0, min_station = 2}, [
+	_add(&"revolver", "Revolver", ItemDef.Kind.WEAPON, 90,
+		{damage = 50.0, min_station = 2, ranged = true, use_interval = 0.45}, [
 		[Vector3(0.06, 0.16, 0.05), Vector3(-0.07, 0.08, 0.0), WOOD],
 		[Vector3(0.08, 0.08, 0.07), Vector3(-0.02, 0.19, 0.0), STEEL],
 		[Vector3(0.26, 0.05, 0.05), Vector3(0.07, 0.2, 0.0), GUNMETAL],

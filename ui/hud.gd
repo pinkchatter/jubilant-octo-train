@@ -13,6 +13,11 @@ var _location: Label
 var _stamina: ProgressBar
 var _money: Label
 var _drive: Label
+var _health: ProgressBar
+var _health_text: Label
+## One line above the hotbar: ammo, or what is being carried.
+var _status: Label
+var _hurt: ColorRect
 var _hotbar: HBoxContainer
 var _slots: Array[PanelContainer] = []
 var _slot_labels: Array[Label] = []
@@ -70,6 +75,39 @@ func _ready() -> void:
 	_stamina.add_theme_stylebox_override(&"fill", _bar_style(Color(0.95, 0.8, 0.35)))
 	_stamina.modulate.a = 0.0
 	_root.add_child(_stamina)
+
+	_health = ProgressBar.new()
+	_health.show_percentage = false
+	_health.max_value = PlayerState.MAX_HEALTH
+	_health.value = PlayerState.MAX_HEALTH
+	_health.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_health.anchor_top = 1.0
+	_health.anchor_bottom = 1.0
+	_health.offset_left = 24.0
+	_health.offset_right = 244.0
+	_health.offset_top = -68.0
+	_health.offset_bottom = -46.0
+	_health.add_theme_stylebox_override(&"background", _bar_style(Color(0.0, 0.0, 0.0, 0.55)))
+	_health.add_theme_stylebox_override(&"fill", _bar_style(Color(0.75, 0.16, 0.13)))
+	_health.visible = false
+	_root.add_child(_health)
+	_health_text = UiKit.label("", 15)
+	_health_text.add_theme_constant_override(&"outline_size", 4)
+	_health_text.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_health_text.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_health_text.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_health_text.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_health.add_child(_health_text)
+
+	_status = _wide_label(1.0, -126.0, 18, UiKit.TEXT)
+
+	# Flashes red when the player is hurt.
+	_hurt = ColorRect.new()
+	_hurt.color = Color(0.7, 0.0, 0.0)
+	_hurt.modulate.a = 0.0
+	_hurt.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_hurt.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_root.add_child(_hurt)
 
 	_money = UiKit.label("", 28, UiKit.ACCENT)
 	_money.add_theme_constant_override(&"outline_size", 6)
@@ -136,6 +174,7 @@ func bind(player: Player) -> void:
 	_player = player
 	player.stamina_changed.connect(_on_stamina_changed)
 	player.focus_changed.connect(_on_focus_changed)
+	player.hurt.connect(_on_hurt)
 
 
 ## Shows the wallet and hotbar of a player who is in a run.
@@ -147,10 +186,27 @@ func bind_state(state: PlayerState) -> void:
 	state.inventory.changed.connect(_refresh_hotbar)
 	_on_money_changed(state.money)
 	_refresh_hotbar()
+	_health.visible = true
+	state.health_changed.connect(_on_health_changed)
+	_on_health_changed(state.health)
 
 
 func money_text() -> String:
 	return _money.text
+
+
+func health_text() -> String:
+	return _health_text.text
+
+
+## The line above the hotbar: ammo, or what is being carried.
+func status_text() -> String:
+	return _status.text
+
+
+## How strongly the screen is flashing red, 0 to 1.
+func hurt_flash() -> float:
+	return _hurt.modulate.a
 
 
 func slot_text(index: int) -> String:
@@ -203,6 +259,36 @@ func _process(delta: float) -> void:
 	if car != null:
 		_drive.text = "%s\n%s\nFuel %d%%" % [
 			car.destination_text(), car.speed_text(), roundi(Game.run.fuel * 100.0)]
+
+	_hurt.modulate.a = move_toward(_hurt.modulate.a, 0.0, delta * 1.6)
+	var status := _status_line()
+	if _status.text != status:
+		_status.text = status
+
+
+func _status_line() -> String:
+	if _player == null or _state == null or not _state.is_alive():
+		return ""
+	if _player.carried_body != null:
+		return "Carrying the %s's body  -  [G] put it down" % _player.carried_body.title.to_lower()
+	var def := ItemDb.get_def(_player.held_item())
+	if def != null and def.ranged:
+		return "%s  %d / %d   [R] reload" % [
+			def.title, _state.loaded_rounds, _state.inventory.count_of(RunState.AMMO_ITEM)]
+	if def != null and def.lights:
+		var left := ceili(_state.torch_left)
+		@warning_ignore("integer_division")
+		return "%s burns for %d:%02d" % [def.title, left / 60, left % 60]
+	return ""
+
+
+func _on_hurt(_amount: float) -> void:
+	_hurt.modulate.a = 0.45
+
+
+func _on_health_changed(health: float) -> void:
+	_health.value = health
+	_health_text.text = str(ceili(health))
 
 
 func _on_stamina_changed(value: float) -> void:
